@@ -50,6 +50,8 @@ def cli():
             if command != "bank":
                 p.add_argument("--method", required=True)
                 p.add_argument("--seed", type=int, required=True, choices=range(4))
+            if command == "model":
+                p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     return parser.parse_args()
 
 
@@ -292,7 +294,7 @@ def execute(args):
             entry = next(
                 r for r in spec["models"] if (r["method"], r["training_seed"]) == (args.method, args.seed)
             )
-            run(root, spec, args.mode, entry, env, backend)
+            run(root, spec, args.mode, entry, env, backend, device=args.device)
     finally:
         env.close()
     return True

@@ -1,5 +1,16 @@
 # 论文 5.3 · 冻结 encoder 的 Cheetah-Vel 交叉实验
 
+### 六张 GPU 并行评估
+
+在 Linux 上先按下文设置 Python、MuJoCo 环境和发布清单。已有 CPU 版登记目录时，用下面的命令复用登记信息，新目录会重新生成公共 bank 并运行 GPU smoke 和正式评估。
+
+```bash
+GPU_RUN="${RUN}-gpu6"
+"$PY" -u -m encoder_crossover.schedule --from-run "$RUN" --out "$GPU_RUN" --gpus 0 1 2 3 4 5
+```
+
+首次使用当前 GPU 版登记时，也可以直接将 `register --out` 指向 `$GPU_RUN`，随后省略调度命令中的 `--from-run "$RUN"`。每个进程独占一张指定 GPU 进行 encoder/actor 推断，MuJoCo 在 CPU 执行。各卡动态领取方法和 seed，异型卡按 smoke 的 GPU 型号匹配正式任务。公共 bank 只建一份。进度保存在 `scheduler_status.json`，逐任务日志在 `scheduler_logs/`。中断后可对同一 GPU 目录重跑此命令。调度器完成正式评估后退出，统计可单独运行。
+
 本目录在 `exp4_3` 上实现 `encoder-crossover-v1`。执行入口为 `python -m encoder_crossover`。核心 A–E 依次核对发布资源、做校准和真实 smoke、冻结公共 bank、评估冻结模型、独立重算表图。训练和原始采集入口无需运行。
 
 ## 1. 服务器准备

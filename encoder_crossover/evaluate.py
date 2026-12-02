@@ -168,7 +168,7 @@ def quartet(path, adapter, env, pair, codes, contexts, speeds, base, reset, acti
     return init_hash
 
 
-def run(root, spec, mode, entry, env, backend):
+def run(root, spec, mode, entry, env, backend, device="cpu"):
     torch.set_num_threads(1)
     index = check_bank(root, mode)
     folder = root / mode / "bank"
@@ -185,9 +185,16 @@ def run(root, spec, mode, entry, env, backend):
         )
     stats = load_stats(stats_file) if stats_file else None
     before_stats = arrays_hash(stats) if stats else None
+    inference = {"device": device}
+    if device == "cuda":
+        require(torch.cuda.is_available(), "Requested CUDA inference is unavailable")
+        torch.use_deterministic_algorithms(True)
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        inference.update(gpu=torch.cuda.get_device_name(), torch=str(torch.__version__), cuda=torch.version.cuda)
     with isolated_rng(0):
         adapter = NativeAdapter(
-            entry, spec["plan"]["shared"][ENV], env_info["obs_dim"], env_info["action_dim"], "cpu", stats
+            entry, spec["plan"]["shared"][ENV], env_info["obs_dim"], env_info["action_dim"], device, stats
         )
     frozen = weights_hash(adapter.modules)
     binding = dict(
@@ -199,6 +206,7 @@ def run(root, spec, mode, entry, env, backend):
         implementation=sha256(root / "implementation.json"),
         registration=digest(spec),
         native=adapter.report.copy(),
+        inference=inference,
         environment=ENV,
         backend=env_info,
     )
@@ -208,6 +216,7 @@ def run(root, spec, mode, entry, env, backend):
         require(
             smoke["counts"] == [8, 8, 16]
             and smoke["weights"] == frozen
+            and smoke["inference"] == inference
             and smoke["inputs"] == inputs
             and smoke["registration"] == digest(spec)
             and smoke["implementation"] == binding["implementation"],
