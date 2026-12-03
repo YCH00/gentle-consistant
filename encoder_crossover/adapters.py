@@ -262,6 +262,7 @@ class NativeAdapter:
         ptu.device = self.device
         ptu._use_gpu, ptu._gpu_id = self.device.type == "cuda", self.device.index or 0
         unicorn = self.method == "UNICORN-SS"
+        self.td3bc_mlp = unicorn and "td3_bc" in cfg
         a = cfg["native"] if unicorn else cfg
         self.latent_dim = a["task_embedding_size"]
         self.fields = ["observations", "actions", "rewards", "next_observations"] + (
@@ -278,17 +279,25 @@ class NativeAdapter:
             term_size=1 if unicorn else 0,
             **kwargs,
         )
-        policy = policy_cls(
-            obs_dim=self.obs_dim + self.latent_dim,
-            action_dim=self.action_dim,
-            hidden_sizes=a["policy_layers"],
-        )
+        if self.td3bc_mlp:
+            policy = importlib.import_module("torchkit.networks").Mlp(
+                a["policy_layers"], self.action_dim, self.obs_dim + self.latent_dim,
+                output_activation=torch.tanh)
+        else:
+            policy = policy_cls(obs_dim=self.obs_dim + self.latent_dim, action_dim=self.action_dim,
+                                hidden_sizes=a["policy_layers"])
         identity = state["identity"]
         if identity["config_hash"] != digest(cfg):
             raise ValueError("Transition-encoder checkpoint config mismatch")
         artifact_binding(identity, shared)
         source_key = "source_hash" if unicorn else "implementation_hash"
-        if identity[source_key] != native_source_digest(self.method, self.entry["source_root"]):
+        if self.td3bc_mlp or cfg.get("policy_backend") == "gentle_td3bc":
+            files = self.entry["training_source_hashes"]
+            verify_implementation(files, self.entry["source_root"])
+            actual_source = digest(files)
+        else:
+            actual_source = native_source_digest(self.method, self.entry["source_root"])
+        if identity[source_key] != actual_source:
             raise ValueError("Native transition encoder training source fingerprint mismatch")
         if unicorn:
             if (
@@ -315,7 +324,8 @@ class NativeAdapter:
             progress = state["progress"]
             if (
                 progress["stage"] != "complete"
-                or progress["policy_updates"] != cfg["num_iters"] * cfg["rl_updates_per_iter"]
+                or progress["policy_updates"] != (cfg["policy_total_updates"] if cfg.get("policy_backend")
+                    == "gentle_td3bc" else cfg["num_iters"] * cfg["rl_updates_per_iter"])
             ):
                 raise ValueError("CORRO native training incomplete")
             parts = state["modules"]
@@ -370,7 +380,10 @@ class NativeAdapter:
             action = self.agent.get_action(obs, deterministic=True)[0]
         else:
             inputs = torch.cat([self.tensor(obs).reshape(1, -1), condition], dim=-1)
-            action = self.modules["policy"](inputs, deterministic=True)[0][0].cpu().numpy()
+            if self.td3bc_mlp:
+                action = self.modules["policy"](inputs)[0].cpu().numpy()
+            else:
+                action = self.modules["policy"](inputs, deterministic=True)[0][0].cpu().numpy()
         action = np.asarray(action)
         if (
             action.shape != (self.action_dim,)

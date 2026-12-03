@@ -200,7 +200,7 @@ def model_inputs(spec, entry):
             require(
                 prov.get("config_sha256") == entry["config_file"]["sha256"], "Saved RMS lacks run binding"
             )
-    elif kind == "CSRO":
+    elif kind == "CSRO" or (kind == "CORRO" and cfg.get("policy_backend") == "gentle_td3bc"):
         stats = verified(shared["observation_normalizer.npz"])
     return stats, dict(
         source_digest=digest(native),
