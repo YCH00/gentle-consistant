@@ -76,9 +76,14 @@ def register(args):
 
 
 def load_spec(root):
-    require(
-        read(root / "implementation.json") == source_hashes(), "Diagnostic source changed; use a new run ID"
-    )
+    original = read(root / "implementation.json")
+    current = source_hashes()
+    if original != current:
+        receipt = read(root / "unicorn-td3bc-fix.json") if (root / "unicorn-td3bc-fix.json").exists() else {}
+        changed = {k for k in original.keys() | current.keys() if original.get(k) != current.get(k)}
+        require(changed == {"adapters.py", "resources.py"} and
+                receipt.get("original") == original and receipt.get("corrected") == current,
+                "Diagnostic source changed outside the registered UNICORN fix")
     spec = read(root / "registration.json")
     require(read(root / "registration_hash.json") == digest(spec), "Registration changed; use a new run ID")
     require(

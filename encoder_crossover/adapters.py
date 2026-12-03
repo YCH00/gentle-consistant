@@ -300,12 +300,18 @@ class NativeAdapter:
         if identity[source_key] != actual_source:
             raise ValueError("Native transition encoder training source fingerprint mismatch")
         if unicorn:
-            if (
-                cfg["method_variant"] != "SS"
-                or state["iteration"] - 1 != self.entry["final_iteration_zero_based"]
-                or identity["training_seed"] != self.entry["training_seed"]
+            expected_variant = "SS+TD3+BC" if self.td3bc_mlp else "SS"
+            for field, actual, expected in (
+                ("method_variant", cfg["method_variant"], expected_variant),
+                ("iteration", state["iteration"], self.entry["final_iteration_zero_based"] + 1),
+                ("training_seed", identity["training_seed"], self.entry["training_seed"]),
             ):
-                raise ValueError("UNICORN SS final checkpoint identity invalid")
+                if actual != expected:
+                    raise ValueError(f"UNICORN {field}: checkpoint/config={actual!r}, expected={expected!r}")
+            if self.td3bc_mlp:
+                if cfg.get("rl_backend") != "td3-bc":
+                    raise ValueError(f"Unexpected UNICORN rl_backend: {cfg.get('rl_backend')!r}")
+                self.report["adapter_sha256"] = sha256(__file__)
             model_state = state["model"]
             if model_state["main_updates"] != a["num_iters"] * a["rl_updates_per_iter"]:
                 raise ValueError("UNICORN final update count differs")
