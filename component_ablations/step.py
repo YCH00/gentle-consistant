@@ -9,6 +9,8 @@ from .randomness import isolated_rng
 
 
 class MatchedStep:
+    native_mixing = False
+
     @staticmethod
     def _gradient_norm(loss, parameters):
         parameters = list(parameters)
@@ -117,7 +119,7 @@ class MatchedStep:
                 vtarget = vr * self.reward_scale + (1 - vt) * self.discount * vtq
             virtual_errors = (vq1 - vtarget).square() + (vq2 - vtarget).square()
         critic_loss, real_critic, virtual_critic, virtual_critic_contribution = critic_terms(
-            real_errors, virtual_errors, quality, schedule, self.mask_p)
+            real_errors, virtual_errors, quality, schedule, self.mask_p, self.native_mixing)
         if getattr(self, "audit_gradients", False):
             gradient_stats["P_critic_gradient_norm"] = self._gradient_norm(virtual_critic_contribution, list(self.qf1.parameters()) + list(self.qf2.parameters()))
         self.qf1_optimizer.zero_grad()
@@ -135,7 +137,7 @@ class MatchedStep:
             vbc = (vnew_action - va).square().mean(dim=-1, keepdim=True)
         real_bc = (new_actions - actions).square().mean(dim=-1, keepdim=True)
         actor_loss, actor_stats = actor_terms(q, vq, real_bc, vbc, quality, schedule,
-                                             self.mask_p, self.bc_weight, self.virtual_transition_train_policy_bc)
+                                             self.mask_p, self.bc_weight, self.virtual_transition_train_policy_bc, self.native_mixing)
         if getattr(self, "audit_gradients", False):
             gradient_stats["P_actor_Q_gradient_norm"] = self._gradient_norm(actor_stats["actor_virtual_q_weighted"], self.agent.policy.parameters())
             gradient_stats["P_actor_BC_gradient_norm"] = self._gradient_norm(actor_stats["actor_virtual_bc_weighted"], self.agent.policy.parameters())

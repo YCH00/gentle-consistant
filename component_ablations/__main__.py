@@ -108,6 +108,8 @@ def parser():
     plan = command("plan", "Stage A: freeze resolved baseline, masks, loss contract and run matrix")
     from .planning import EVIDENCE
     plan.add_argument("--evidence", type=Path, default=EVIDENCE)
+    plan.add_argument("--native-mixing", action="store_true",
+                      help="Use the main experiment's weighted mixed batches and mixed-Q TD3+BC scale")
     plan.add_argument("--start-id", type=int, default=90)
     plan.add_argument("--name", default="exp44", help="Experiment names: <start-id>_<name>_<arm>")
     plan.add_argument("--suite", choices=("core", "all"), default="all", help="all adds Global and constant-weight full variants (64 slots)")

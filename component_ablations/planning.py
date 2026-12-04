@@ -99,6 +99,8 @@ def create_plan(args):
         }
         write_json(root / "reference_configs" / (env + ".json"), config, exclusive=True)
 
+    native = getattr(args, "native_mixing", False)
+    loss_family = "native-mixing-with-virtual-bc" if native else "fixed-real-coefficient-with-virtual-bc"
     variants = list(ARMS)
     if args.suite == "all":
         variants += ["full_global", "full_constant"]
@@ -111,7 +113,7 @@ def create_plan(args):
         for env in ENVIRONMENTS:
             config = copy.deepcopy(configs[env])
             config["exp_name"] = exp_name
-            config["component_ablation"] = {"R": masks[0], "V": masks[1], "P": masks[2], "loss_family": "fixed-real-coefficient-with-virtual-bc", "virtual_bc": True}
+            config["component_ablation"] = {"R": masks[0], "V": masks[1], "P": masks[2], "loss_family": loss_family, "virtual_bc": True}
             if arm == "full_global":
                 config["algo_params"]["virtual_task_generation_mode"] = "global"
                 config["algo_params"].update(global_parameters[env])
@@ -128,7 +130,7 @@ def create_plan(args):
                                "initial_state": "initial_states/%s/seed%d/initial.pt" % (env, seed),
                                "initial_sha256": None, "model_sha256": None, "data_manifest_sha256": None})
     contract = {
-        "protocol_id": PROTOCOL, "loss_family": "fixed-real-coefficient-with-virtual-bc",
+        "protocol_id": PROTOCOL, "loss_family": loss_family,
         "created_at": now(), "source_baselines": origins, "current_source": source_identity(),
         "historical_full_equivalent": False, "matched_full_retraining_required": True,
         "R_V": {"element_error": "(reencoded_z - stopgrad(target_z))**2; mean over latent elements and tasks",
@@ -159,6 +161,15 @@ def create_plan(args):
         "resumption": "epoch-boundary complete state only; no native network-only resume",
         "differences_from_historical": ["independent real/virtual RL denominators", "real-only alpha normalization", "isolated auxiliary RNG", "strict resource loading and frozen task/normalizer inputs"],
     }
+    if native:
+        contract.update(
+            normalization="D = N_real + sum_j P*w(t)*q_j, using actual sampled counts",
+            critic="(sum_real(critic_error) + sum_virtual(P*w*q_j*critic_error)) / D",
+            actor_Q="-alpha * (sum_real(Q) + sum_virtual(P*w*q_j*Q)) / D",
+            alpha="bc_weight / clamp(stopgrad((sum_real(abs(Q)) + sum_virtual(P*w*q_j*abs(Q))) / D), min=1e-6)",
+            actor_BC="(sum_real(BC_error) + sum_virtual(P*w*q_j*BC_error)) / D",
+            differences_from_historical=["isolated auxiliary RNG", "strict resource loading and frozen task/normalizer inputs"],
+        )
     protocol = {"protocol_id": PROTOCOL, "created_at": now(), "experiment_name": args.name,
                 "start_id": args.start_id, "suite": args.suite, "arms": variant_records,
                 "environments": list(ENVIRONMENTS), "training_seeds": [0, 1, 2, 3],
@@ -249,7 +260,7 @@ def audit(args):
               "resources_ready": not missing, "dependencies": dependencies, "source": source_identity(),
               "resources_sha256": sha256(root / "resources.json"), "records": results,
               "formal_diagnostic_bank_ready": False, "probe_ready": False,
-              "historical_full_reusable": False, "reason": "new matched RL denominator/alpha contract requires all six arms retrained"}
+              "historical_full_reusable": False, "reason": "independent ablation runs require shared per-seed initialization and verified training provenance"}
     write_json(root / "resource_audit.json", report)
     matrix = read_json(root / "run_matrix.json")
     for slot in matrix["slots"]:

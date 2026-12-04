@@ -18,6 +18,10 @@ class ComponentGENTLE(MatchedStep, GENTLE):
         self.ablation_resources = ablation_resources
         self.project_root = project_root
         self.mask_r, self.mask_v, self.mask_p = (int(masks[key]) for key in "RVP")
+        family = masks["loss_family"]
+        if family not in ("native-mixing-with-virtual-bc", "fixed-real-coefficient-with-virtual-bc"):
+            raise ValueError("Unknown component loss family: " + family)
+        self.native_mixing = family == "native-mixing-with-virtual-bc"
         self.ablation_seed = ablation_seed
         self.update_counts = dict(encoder=0, critic=0, actor=0, target_events=0, target_networks=0)
         self.real_batch_digest = hashlib.sha256()

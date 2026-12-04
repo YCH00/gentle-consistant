@@ -62,6 +62,31 @@ def test_P_normalization_real_coefficient_and_alpha_are_fixed():
     assert quality.grad is None
 
 
+@pytest.mark.parametrize("mask,weight,n_virtual", [(1, 1., 2), (1, .37, 2), (0, 1., 2), (1, 0., 2), (1, 1., 0)])
+def test_native_objectives_match_concatenated_batch_values_and_gradients(mask, weight, n_virtual):
+    real = torch.tensor([[1.], [-2.], [4.]], dtype=torch.double, requires_grad=True)
+    virtual = torch.tensor([[-8.], [5.]], dtype=torch.double)[:n_virtual].requires_grad_()
+    quality = real.new_tensor([[1.], [.6]])[:n_virtual]
+    weights = torch.cat([torch.ones_like(real), mask * weight * quality])
+    q = torch.cat([real, virtual])
+    denominator = weights.sum()
+    alpha = 2.5 / ((weights * q.abs()).sum() / denominator).detach().clamp(min=1e-6)
+    critic, *_ = critic_terms(real.square(), virtual.square(), quality, weight, mask, native=True)
+    actor, stats = actor_terms(real, virtual, real.square(), virtual.square(), quality, weight,
+                               mask, 2.5, True, native=True)
+    native_mse = (weights * q.square()).sum() / denominator
+    native_q = -alpha * (weights * q).sum() / denominator
+    torch.testing.assert_close(stats["actor_alpha"], alpha)
+    for actual, expected in [(critic, native_mse), (stats["policy_loss"], native_q),
+                             (stats["bc_loss"], native_mse), (actor, native_q + native_mse)]:
+        torch.testing.assert_close(actual, expected)
+        inputs = (real, virtual) if n_virtual else (real,)
+        observed = torch.autograd.grad(actual, inputs, retain_graph=True)
+        reference = torch.autograd.grad(expected, inputs, retain_graph=True)
+        for a, b in zip(observed, reference):
+            torch.testing.assert_close(a, b)
+
+
 def test_auxiliary_rng_restores_real_stream_even_on_failure():
     np.random.seed(31)
     torch.manual_seed(31)
