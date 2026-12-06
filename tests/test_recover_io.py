@@ -146,3 +146,20 @@ def test_recovery_tools_are_outside_frozen_training_source_fingerprint():
     files = source_identity()["source_files"]
     assert "recover_component_runs.py" not in files
     assert "tests/test_recover_io.py" not in files
+
+def test_restart_archives_one_seed_and_preserves_completed_runs(tmp_path):
+    row = {"environment": "cheetah-vel", "experiment_name": "105_native_full", "seed": 1,
+           "run_directory": "runs/cheetah-vel/105_native_full/seed1"}
+    run = tmp_path / row["run_directory"]
+    run.mkdir(parents=True)
+    write_json(run / "last_checkpoint.json", {"bad": True})
+    backup = tmp_path / "recovery" / "example"
+    decision = {"action": "restart"}
+    recovery.prepare_pointer(tmp_path, row, decision, backup)
+    assert not run.exists()
+    assert read_json(backup / "attempts/cheetah-vel/105_native_full/seed1/last_checkpoint.json") == {"bad": True}
+    run.mkdir()
+    write_json(run / "completion.json", {"complete": True})
+    with pytest.raises(ValueError, match="completed"):
+        recovery.prepare_pointer(tmp_path, row, decision, backup)
+    assert (run / "completion.json").exists()

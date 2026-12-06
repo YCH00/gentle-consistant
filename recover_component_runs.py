@@ -96,6 +96,8 @@ def choose_checkpoint(run, identity, config):
                 raise ValueError("Pointer iteration disagrees with checkpoint")
             return selected, errors
         except (OSError, ValueError, KeyError, RuntimeError, EOFError, pickle.UnpicklingError, zipfile.BadZipFile) as error:
+            if isinstance(error, OSError) and error.errno is not None and not isinstance(error, FileNotFoundError):
+                raise
             errors.append("last_checkpoint.json: " + str(error))
     candidates = []
     for name in ("resume/slot0.pt", "resume/slot1.pt"):
@@ -108,6 +110,8 @@ def choose_checkpoint(run, identity, config):
                 raise ValueError("Fallback is newer than the last published iteration")
             candidates.append(candidate)
         except (OSError, ValueError, KeyError, RuntimeError, EOFError, pickle.UnpicklingError, zipfile.BadZipFile) as error:
+            if isinstance(error, OSError) and error.errno is not None and not isinstance(error, FileNotFoundError):
+                raise
             errors.append(name + ": " + str(error))
     if not candidates:
         return None, errors
@@ -130,17 +134,33 @@ def inspect_slot(root, row):
     identity = {**initialization_identity(root, row["environment"], row["seed"], resources),
                 "config_sha256": row["config_sha256"], "resolved_digest": digest_json(config),
                 "initial_sha256": initial["sha256"], "kind": "formal"}
+    # A worker may have stopped between writing its config and provenance.
+    # Only checkpoint-free, partially created runs qualify via this path.
+    partial = not (run / "provenance.json").exists() and not any(
+        (run / name).exists() for name in ("last_checkpoint.json", "resume/slot0.pt", "resume/slot1.pt"))
+    if partial and (not (run / "resolved_config.json").exists() or
+                    digest_json(read_json(run / "resolved_config.json")) == digest_json(config)):
+        return {"action": "blocked", "restartable": True, "reason": "Interrupted before initialization finished"}
     if read_json(run / "provenance.json")["identity"] != identity:
         raise ValueError("Run provenance/source/config differs from the current experiment")
     if digest_json(read_json(run / "resolved_config.json")) != digest_json(config):
         raise ValueError("Resolved run configuration differs from the frozen configuration")
     checkpoint, errors = choose_checkpoint(run, identity, config)
     if checkpoint is None:
-        return {"action": "blocked", "reason": "No verified complete checkpoint. Existing run files preserved.", "checkpoint_errors": errors}
+        return {"action": "blocked", "restartable": True, "reason": "No verified complete checkpoint. Existing run files preserved.", "checkpoint_errors": errors}
     return {"action": "resume", "checkpoint": checkpoint, "checkpoint_errors": errors}
 
 
 def prepare_pointer(root, row, decision, backup):
+    if decision["action"] == "restart":
+        run = (root / row["run_directory"]).resolve()
+        expected = root / "runs" / row["environment"] / row["experiment_name"] / ("seed%d" % row["seed"])
+        if run != expected or root / "runs" not in run.parents or (run / "completion.json").exists():
+            raise ValueError("Refusing to archive unexpected or completed run: " + str(run))
+        saved = backup / "attempts" / run.relative_to(root / "runs")
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        run.rename(saved)
+        return
     if decision["action"] != "resume":
         return
     run = root / row["run_directory"]
@@ -192,17 +212,19 @@ def run(args):
             decision = inspect_slot(root, row)
         except (OSError, ValueError, KeyError, RuntimeError, EOFError, pickle.UnpicklingError, zipfile.BadZipFile) as error:
             decision = {"action": "blocked", "reason": str(error)}
+        if args.restart_unrecoverable and decision.get("restartable"):
+            decision["action"] = "restart"
         decisions[row["slot_id"]] = decision
         detail = ""
         if decision["action"] == "resume":
             detail = " next_iteration=%d" % decision["checkpoint"]["next_iteration"]
-        if decision["action"] == "blocked":
+        if decision["action"] in ("blocked", "restart"):
             detail = " " + decision["reason"]
         print(decision["action"].upper(), row["slot_id"], detail, flush=True)
         for error in decision.get("checkpoint_errors", []):
             print("  " + error, flush=True)
     counts = {name: sum(item["action"] == name for item in decisions.values())
-              for name in ("completed", "resume", "fresh", "blocked")}
+              for name in ("completed", "resume", "fresh", "restart", "blocked")}
     print(json.dumps(counts), flush=True)
     if args.dry_run:
         return 0 if not counts["blocked"] else 2
@@ -255,6 +277,8 @@ def parser():
     result.add_argument("--seeds", nargs="+", type=int, choices=(0, 1, 2, 3))
     result.add_argument("--python", default=sys.executable)
     result.add_argument("--mujoco-root", default=str(Path.home() / ".mujoco"))
+    result.add_argument("--restart-unrecoverable", action="store_true",
+                        help="Archive incomplete attempts without a valid checkpoint and retrain from the original initialization")
     result.add_argument("--dry-run", action="store_true")
     result.set_defaults(phase="train", resume=False, cpu=False)
     return result
