@@ -451,9 +451,9 @@ def publish(root, out, project=True):
     control_figure(out, all_rows["control_seed"], methods)
     from .paper import draft
 
-    draft(out, geom, ctrl, coverage, run)
     for label, stack in projections:
         projection(out, label, stack, run.speeds, all_rows["embedding_index"])
+    draft(out, geom, ctrl, coverage, run)
     return all(r["status"] == "complete" for r in coverage)
 
 

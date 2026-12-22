@@ -25,16 +25,10 @@ def markdown_table(rows, methods, metrics, headers):
     return "\n".join(lines)
 
 
-def ranking(rows, key):
-    values = [r for r in rows if r["metric"] == key and r["seeds"] == 4]
-    values.sort(key=lambda r: r["mean"])
-    return "、".join(f'{r["method"]}（{r["mean"]:.4f}）' for r in values)
-
-
 def draft(out, geom, ctrl, coverage, run):
     methods = run.spec["methods"]
-    g = ("D_L_over_B", "D_H_over_B", "D_all_over_B", "cross_retrieval")
-    c = ("J_LS", "J_LF", "A_L", "J_HF", "J_HS", "A_H", "A", "worst_direction")
+    g = ("D_L", "D_H", "D_all", "D_all_over_B")
+    c = ("J_LS", "J_LF", "A_L", "J_HF", "J_HS", "A_H")
     modes = {d["mode"] for d in run.donors["donors"].values()}
     collection = (
         "慢、快两种动作序列来自各自 SAC 采集器的闭环交互。" "在未见目标环境中从配对初态重放动作并按该目标记录真实奖励。"
@@ -50,25 +44,22 @@ def draft(out, geom, ctrl, coverage, run):
 
 在 Cheetah-Vel 的十个未见目标上，我们将相对低速和高速目标组成五对。在固定真实目标和采集初态的条件下，分别生成一条慢（S）和一条快（F）的 200 步 context。{collection}{direction}每次只给冻结模型一条 context，使用对应的策略条件从新的配对初态闭环评分，控制过程中固定策略条件。每个 context 对应三个独立评分 reset。
 
-**表 A　同任务内的表征漂移。** 对同任务同采集初态的慢快表征计算原空间欧氏距离，以两种行为内的任务中心平均距离 $B$ 归一化。检索使用互斥的两个采集块折，跨行为十任务检索的机会水平为 0.10。
+**表 A　策略不变性：固定目标后更换行为，表征移动了多少？** 在同一个目标、同一个采集初态下，先在原始表征空间计算每对慢快 context 的 $\\|z_S-z_F\\|_2$，再分别汇总低、高目标。原始距离保留各编码器自身的尺度。跨方法比较同时报告总体距离与行为内任务中心间距 $B$ 的比值，越小表示行为切换造成的偏移相对越小。
 
-{markdown_table(geom,methods,g,("低目标漂移 / B","高目标漂移 / B","总体漂移 / B","跨行为检索率"))}
+{markdown_table(geom, methods, g, ("低目标 z 偏移", "高目标 z 偏移", "总体 z 偏移", "总体偏移 / B"))}
 
-**表 B　行为与目标错配的 one-shot 回报衰减。** 回报为未折扣原始回报。低目标的衰减为 $J_{{LS}}-J_{{LF}}$，高目标为 $J_{{HF}}-J_{{HS}}$。$A$ 为两方向等权平均，较不利方向为两者的最大值。正值表示换成错配行为后回报降低。
+**表 B　任务保真性：保持评测目标固定，将匹配 context 换成错配 context 后损失多少回报？** 低目标从慢切到快，高目标从快切到慢。每个方向都用匹配回报减去错配回报，正值为损失，负值为改善。结合错配后的绝对回报解读差值：若两种条件下回报都很低，差值接近零也不足以说明保留了任务信息。
 
-{markdown_table(ctrl,methods,c,("$J_{LS}$","$J_{LF}$","$A_L$","$J_{HF}$","$J_{HS}$","$A_H$","$A$","较不利方向"))}
+{markdown_table(ctrl, methods, c, ("低目标匹配 S", "低目标错配 F", "低目标损失", "高目标匹配 F", "高目标错配 S", "高目标损失"))}
 
-表中数值为训练种子均值 ± 样本标准差。三次评分 reset 在同一训练种子内配对。附表给出每个任务对、块、评估 reset 以及训练种子的原值。
+数值为训练种子均值 ± 样本标准差。每条 context 的三次评分 reset 在训练种子内配对。
 """
-    if all(x["status"] == "complete" for x in coverage):
-        text += "\n四种子均值由低到高的描述性排序如下。\n"
-        geo_rank = ranking(geom, "D_all_over_B")
-        a_rank = ranking(ctrl, "A")
-        if geo_rank:
-            text += f"\n- 总体归一化漂移为 {geo_rank}。\n"
-        if a_rank:
-            text += f"- 平均有符号回报衰减为 {a_rank}。\n"
-        text += "\n归一化漂移结合任务中心分离和跨行为检索率判断。回报衰减结合两个方向及四格绝对回报判断。" "两种行为条件下的回报差也取决于冻结 actor 对 context 的使用程度。\n"
-    else:
-        text += "\n仍有正式评估缺项。表中保留已核验的种子及覆盖情况，整体方法排序待补跑后更新。\n"
+    if not all(x["status"] == "complete" for x in coverage):
+        text += "\n正式评估仍有缺项，详见 coverage.csv。\n"
+    for method in methods:
+        panel = out / "tsne" / method / "seed0" / "P3.png"
+        if panel.is_file():
+            if "t-SNE" not in text:
+                text += "\n**同目标慢快配对的 t-SNE 辅图**　每个方法用 seed 0 的全部 400 个表征拟合投影，这里只显示 P3。颜色表示目标，圆点和三角分别表示慢、快 context，细线连接同目标、同初态的一对表征。定量偏移取自表 A 的原始空间。\n"
+            text += f"\n![{method}，P3]({panel.relative_to(out).as_posix()})\n"
     atomic(out / "section_5_3_zh.md", lambda f: f.write(text.encode("utf-8")), replace=True)
