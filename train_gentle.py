@@ -23,7 +23,7 @@ from rlkit.launchers.launcher_util import setup_logger
 import rlkit.torch.pytorch_util as ptu
 from configs.default import default_config
 from numpy.random import default_rng
-from rlkit.torch.algo.gentle import GENTLE
+from rlkit.torch.algo.gentle import GENTLE, VIRTUAL_TASK_MODES
 
 rng = default_rng()
 
@@ -237,7 +237,7 @@ def deep_update_dict(fr, to):
 @click.option('--virtual_transition_loss_weight', type=float, default=None)
 @click.option('--virtual_transition_weight_decay_start_itr', type=int, default=None)
 @click.option('--virtual_transition_weight_decay_end_itr', type=int, default=None)
-@click.option('--virtual_task_generation_mode', type=click.Choice(['local', 'global', 'gaussian']), default=None)
+@click.option('--virtual_task_generation_mode', type=click.Choice(VIRTUAL_TASK_MODES), default=None)
 def main(
     config,
     gpu,

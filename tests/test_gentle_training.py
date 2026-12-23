@@ -1,4 +1,4 @@
-"""Exercise paired Global and Local configs on synthetic replay without MuJoCo."""
+"""Exercise Global, Local and Hermite configs on synthetic replay without MuJoCo."""
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,11 +52,12 @@ class TrainingTest(unittest.TestCase):
         self.assertEqual({p.stem for p in configs.glob('*.json')}, expected)
         for name in sorted(names):
             shared = {}
-            for mode, suffix in [('global', ''), ('local', '-local')]:
+            for mode, suffix in [('global', ''), ('local', '-local'), ('hermite', '-hermite')]:
                 with self.subTest(env=name, mode=mode):
                     torch.manual_seed(42)
                     np.random.seed(42)
-                    config = json.loads((configs / (name + suffix + '.json')).read_text())
+                    folder = configs / 'hermite' if mode == 'hermite' else configs
+                    config = json.loads((folder / (name + suffix + '.json')).read_text())
                     self.assertEqual(config['env_name'], name)
                     args = config['algo_params'].copy()
                     self.assertEqual(args.pop('virtual_task_generation_mode'), mode)
@@ -68,14 +69,20 @@ class TrainingTest(unittest.TestCase):
                         self.assertNotIn('virtual_interpolation_lambda_max', args)
                     else:
                         self.assertTrue(1 <= m < config['n_train_tasks'])
-                        self.assertTrue(0 < args.pop('virtual_interpolation_lambda_max') <= 1)
+                        limit = args.pop('virtual_interpolation_lambda_max')
+                        self.assertTrue(0 < limit <= 1)
                         self.assertNotIn('beta', args)
+                        if mode == 'hermite':
+                            self.assertGreater(args.pop('virtual_hermite_probes_per_task'), 0)
+                            self.assertEqual(args.pop('virtual_hermite_strength'), 1.0)
+                            local = json.loads((configs / (name + '-local.json')).read_text())
+                            self.assertEqual(limit, local['algo_params']['virtual_interpolation_lambda_max'])
                     shared[mode] = {**config, 'algo_params': args}
                     algo = make_algorithm(config)
                     self.assertEqual(algo.virtual_task_generation_mode, mode)
                     self.check_steps(algo, name in ('hopper-rand-params', 'walker-rand-params'))
-            if len(shared) == 2:
-                self.assertEqual(shared['global'], shared['local'], msg=name)
+            self.assertEqual(shared['global'], shared['local'], msg=name)
+            self.assertEqual(shared['hermite'], shared['local'], msg=name)
 
     def check_steps(self, algo, predict):
         self.assertEqual(algo.use_next_obs_in_context, predict)
@@ -101,6 +108,13 @@ class TrainingTest(unittest.TestCase):
             lambda _, inputs, output: policy_actions.append(output[0].detach()))
         algo.itr = start
         algo._take_step(indices, context)
+        if algo.virtual_task_generation_mode == 'hermite':
+            (probe_s, probe_a, probe_z), _ = decoded.pop(1)
+            self.assertFalse(probe_z.requires_grad)
+            self.assertEqual(probe_z.size(0), len(algo.train_tasks))
+            torch.testing.assert_close(probe_s, probe_s[:1].expand_as(probe_s))
+            torch.testing.assert_close(probe_a, probe_a[:1].expand_as(probe_a))
+            torch.testing.assert_close(probe_a, probe_s[..., :1] + 0.1)
         self.assertFalse(torch.equal(before, algo.agent.policy.last_fc.weight))
         self.assertGreater(algo.agent.policy.last_fc_log_std.bias.grad.abs().sum().item(), 0)
         torch.testing.assert_close(policy_actions[0], decoded[1][0][1].flatten(0, 1))

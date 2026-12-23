@@ -13,6 +13,9 @@ from rlkit.core import logger
 from rlkit.core.eval_util import create_stats_ordered_dict
 from rlkit.core.rl_algorithm import OfflineMetaRLAlgorithm
 from rlkit.data_management.env_replay_buffer import MultiTaskContextBuffer
+from rlkit.torch.algo.hermite import hermite_options, sample_hermite_embeddings
+
+VIRTUAL_TASK_MODES = ('local', 'global', 'gaussian', 'hermite')
 
 class VirtualTaskReplayBuffer(object):
     def __init__(self, max_replay_buffer_size, obs_dim, action_dim, latent_dim):
@@ -125,11 +128,13 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.M                              = kwargs.get('M', 2)
         self.beta                           = kwargs.get('beta', 1.0)
         self.virtual_task_generation_mode   = kwargs.get('virtual_task_generation_mode', 'local').lower()
-        if self.virtual_task_generation_mode not in ('local', 'global', 'gaussian'):
+        if self.virtual_task_generation_mode not in VIRTUAL_TASK_MODES:
             raise ValueError(
-                "virtual_task_generation_mode must be one of 'local', 'global', or 'gaussian', "
-                "got '{}'".format(self.virtual_task_generation_mode)
+                "virtual_task_generation_mode must be one of {}, got '{}'".format(
+                    VIRTUAL_TASK_MODES, self.virtual_task_generation_mode)
             )
+        if self.virtual_task_generation_mode == 'hermite':
+            self.hermite_options = hermite_options(kwargs)
         self.virtual_interpolation_lambda_max = kwargs.get('virtual_interpolation_lambda_max', 0.2)
         self.virtual_interpolation_max_distance = kwargs.get('virtual_interpolation_max_distance', None)
         self.virtual_gaussian_noise_std = float(kwargs.get('virtual_gaussian_noise_std', 0.05))
@@ -336,7 +341,19 @@ class GENTLE(OfflineMetaRLAlgorithm):
             return self._sample_global_virtual_task_embeddings(batch_size)
         if self.virtual_task_generation_mode == 'gaussian':
             return self._sample_gaussian_virtual_task_embeddings(batch_size)
+        if self.virtual_task_generation_mode == 'hermite':
+            return self._sample_hermite_virtual_task_embeddings(batch_size)
         return self._sample_local_virtual_task_embeddings(batch_size)
+
+    @torch.no_grad()
+    def _sample_hermite_virtual_task_embeddings(self, batch_size):
+        if self.n_vt <= 0 or len(self.train_tasks) < 2:
+            return None
+        context = self.sample_context(self.train_tasks, b_size=batch_size)
+        z = self._get_context_embedding(context, sample=False)
+        return sample_hermite_embeddings(
+            z, context, self.context_decoder, self.obs_dim, self.action_dim,
+            self.n_vt, **self.hermite_options)
 
     @torch.no_grad()
     def _sample_global_virtual_task_embeddings(self, batch_size):

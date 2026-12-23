@@ -11,6 +11,7 @@ from torch.distributions import Dirichlet
 from configs.default import default_config
 from pretrain_encoder_decoder import (
     build_context,
+    build_context_encoder_decoder,
     build_train_buffer,
     deep_update_dict,
     global_seed,
@@ -20,6 +21,7 @@ from pretrain_encoder_decoder import (
 from rlkit.envs import ENVS
 from rlkit.envs.wrappers import NormalizedBoxEnv
 from rlkit.torch.autoencoder import MlpEncoder
+from rlkit.torch.algo.hermite import hermite_options, sample_hermite_embeddings
 import rlkit.torch.pytorch_util as ptu
 
 
@@ -91,12 +93,23 @@ def sample_virtual_embeddings(
     beta: float,
     batch_size: int,
     n_points: int,
+    hermite_decoder=None,
+    hermite_params=None,
 ):
     if n_vt <= 0:
         raise ValueError("n_vt must be > 0 to export virtual task embeddings.")
 
     virtual_zs = []
     for _ in range(n_points):
+        if hermite_decoder is not None:
+            obs, actions, rewards, next_obs, _ = sample_context_batch(train_buffer, train_tasks, batch_size)
+            context = build_context(obs, actions, rewards, next_obs, use_next_obs_in_context)
+            z = infer_task_embedding(context_encoder, context, latent_dim, use_information_bottleneck)
+            samples = sample_hermite_embeddings(
+                z, context, hermite_decoder, obs.size(-1), actions.size(-1), n_vt, **hermite_params)
+            if samples is not None:
+                virtual_zs.append(samples.cpu().numpy())
+            continue
         mixed_embeddings = []
         for _ in range(n_vt):
             task_indices = np.random.choice(train_tasks, mixing_tasks, replace=True)
@@ -113,6 +126,8 @@ def sample_virtual_embeddings(
             mixed_embeddings.append(alpha @ task_embeddings)
         virtual_zs.append(torch.cat(mixed_embeddings, dim=0).cpu().numpy())
 
+    if not virtual_zs:
+        raise ValueError("No virtual embeddings to export. Check task diversity and distance limits.")
     virtual_zs = np.concatenate(virtual_zs, axis=0)
     return virtual_zs[np.newaxis, ...]
 
@@ -149,7 +164,15 @@ def main():
     latent_dim = variant["latent_size"]
 
     train_buffer, _ = build_train_buffer(variant, env, train_tasks, obs_dim)
-    context_encoder = build_context_encoder(variant, obs_dim, action_dim)
+    context_decoder, options = None, None
+    if variant["algo_params"]["virtual_task_generation_mode"].lower() == "hermite":
+        options = hermite_options(variant["algo_params"])
+        context_encoder, context_decoder = build_context_encoder_decoder(variant, obs_dim, action_dim)
+        decoder_path = log_dir / f"context_decoder_itr_{epoch}.pth"
+        context_decoder.load_state_dict(torch.load(decoder_path, map_location=ptu.device))
+        context_decoder.eval()
+    else:
+        context_encoder = build_context_encoder(variant, obs_dim, action_dim)
 
     checkpoint_path = log_dir / f"context_encoder_itr_{epoch}.pth"
     if not checkpoint_path.exists():
@@ -170,6 +193,8 @@ def main():
         beta=variant["algo_params"]["beta"],
         batch_size=variant["algo_params"]["online_sample_num"],
         n_points=args.n_points,
+        hermite_decoder=context_decoder,
+        hermite_params=options,
     )
 
     output_path = Path(args.output) if args.output is not None else log_dir / "saved_zs" / f"offline_virtual_z_train_itr_{epoch}.npy"

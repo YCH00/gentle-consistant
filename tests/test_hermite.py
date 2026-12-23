@@ -1,0 +1,83 @@
+import unittest
+
+import torch
+
+from rlkit.torch.algo.hermite import (
+    feedback_distances, hermite_options, interpolate_edges,
+    relative_neighborhood_graph, sample_hermite_embeddings,
+)
+
+
+class HermiteTest(unittest.TestCase):
+    def setUp(self):
+        self.z = torch.tensor([[0., 0.], [1., 1.], [2., 1.], [3., 0.]])
+        coords = torch.tensor([0., 2., 3., 5.])
+        self.dist = (coords[:, None] - coords).abs()
+        self.graph = relative_neighborhood_graph(self.dist)
+
+    def test_nonuniform_path(self):
+        self.assertEqual(self.graph.nonzero().tolist(),
+                         [[0, 1], [1, 0], [1, 2], [2, 1], [2, 3], [3, 2]])
+        t = torch.tensor([[0.], [0.5], [1.], [0.25]])
+        i = torch.ones(len(t), dtype=torch.long)
+        j = i + 1
+        curve = interpolate_edges(self.z, self.dist, self.graph, i, j, t)
+        # h = 1 with adjacent gaps 2, so m0=(.75,.25), m1=(.75,-.25).
+        torch.testing.assert_close(curve[:3], torch.tensor([[1., 1.], [1.5, 1.0625], [2., 1.]]))
+        torch.testing.assert_close(curve, interpolate_edges(self.z, self.dist, self.graph, j, i, 1 - t))
+        line = interpolate_edges(self.z, self.dist, self.graph, i, j, t, strength=0.)
+        torch.testing.assert_close(line, self.z[i].lerp(self.z[j], t))
+
+    def test_equal_spacing_and_boundary(self):
+        x = torch.arange(4.)
+        dist = (x[:, None] - x).abs()
+        i = torch.tensor([0, 1])
+        mid = interpolate_edges(self.z, dist, self.graph, i, i + 1, torch.full((2, 1), .5))
+        torch.testing.assert_close(mid, torch.tensor([[.5, .5625], [1.5, 1.125]]))
+
+    def test_branch_and_two_tasks_are_linear(self):
+        for n in (2, 4):
+            dist = torch.full((n, n), 2.)
+            dist[0, :] = dist[:, 0] = 1.
+            graph = relative_neighborhood_graph(dist.fill_diagonal_(0.))
+            i = torch.tensor([0])
+            mid = interpolate_edges(self.z[:n], dist, graph, i, i + 1, torch.tensor([[.4]]))
+            torch.testing.assert_close(mid, torch.tensor([[.4, .4]]))
+
+    def test_feedback_uses_decoder_and_shared_probes(self):
+        context = torch.randn(4, 5, 4)
+        def decoder(obs, action, z):
+            self.assertEqual(tuple(obs.shape), (4, 8, 1))
+            torch.testing.assert_close(obs[0], context[:, :2, :1].flatten(0, 1))
+            torch.testing.assert_close(action, action[:1].expand_as(action))
+            return torch.cat([action, obs + z[..., 1:]], dim=-1)
+
+        d = feedback_distances(context, self.z, decoder, 1, 1, 2)
+        self.assertEqual(d[0, 3].item(), 0.)
+        self.assertGreater(d[0, 1].item(), 0.)
+
+    def test_sampler_and_empty_cases(self):
+        context = torch.zeros(4, 2, 3)
+        z = self.z.requires_grad_()
+        def sample(n, count, decoder, radius=None):
+            return sample_hermite_embeddings(z[:n], context[:n], decoder, 1, 1,
+                                             count, .2, radius, 8, 1.)
+
+        decoder = lambda obs, action, codes: codes[..., :1]
+        torch.manual_seed(11)
+        out = sample(4, 10, decoder)
+        self.assertEqual(tuple(out.shape), (10, 2))
+        self.assertFalse(out.requires_grad)
+        self.assertTrue(torch.isfinite(out).all())
+        self.assertIsNone(sample(1, 10, decoder))
+        self.assertIsNone(sample(4, 0, decoder))
+        self.assertIsNone(sample(4, 10, lambda obs, action, codes: obs))
+        self.assertIsNone(sample(4, 10, decoder, radius=0.))
+
+    def test_bad_options(self):
+        for key, value in [('virtual_hermite_probes_per_task', 0),
+                           ('virtual_hermite_strength', 1.1),
+                           ('virtual_interpolation_lambda_max', -1),
+                           ('virtual_interpolation_max_distance', -1)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                hermite_options({key: value})

@@ -1,0 +1,26 @@
+{
+    "env_name": "cheetah-dir",
+    "n_train_tasks": 2,
+    "n_eval_tasks": 2,
+    "env_params": {
+        "n_tasks": 2
+    },
+    "algo_params": {
+        "meta_batch": 4,
+        "num_tasks_sample": 2,
+        "data_dir": "/root/tievnas2/YinCH/GENTLE-consistant/data/cheetah-dir",
+        "n_trj": 100,
+        "num_aug_neg_tasks": 1,
+        "n_vt": 2,
+        "consistency_loss_weight": 0.25,
+        "virtual_task_generation_mode": "hermite",
+        "M": 1,
+        "virtual_interpolation_lambda_max": 0.15,
+        "virtual_transition_batch_size": 256,
+        "virtual_transition_loss_weight": 0.8,
+        "virtual_transition_weight_decay_start_itr": 100,
+        "virtual_transition_weight_decay_end_itr": 250,
+        "virtual_hermite_probes_per_task": 8,
+        "virtual_hermite_strength": 1.0
+    }
+}

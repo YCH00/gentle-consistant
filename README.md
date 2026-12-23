@@ -91,10 +91,11 @@ Data will be saved in `self.work_dir/gentle_data/$env_name/$goal_idx{i}`
 
 ## Training GENTLE 
 
-Each environment has two standalone configurations. Use `configs/<env>.json`
+Use `configs/<env>.json`
 for Global mixing and `configs/<env>-local.json` for Local interpolation.
-Both inherit `configs/default.py`. Keep `algo_params.data_dir` identical in
-each pair. Pretrain once per environment and seed, then run both experiments
+Hermite configurations live in [configs/hermite](configs/hermite).
+All inherit `configs/default.py`. Keep `algo_params.data_dir` identical across
+methods. Pretrain once per environment and seed, then run the experiments
 with the same pretrained models.
 
 ```bash
@@ -102,6 +103,7 @@ python pretrain_dynamics.py ./configs/ant-dir.json
 python pretrain_encoder_decoder.py ./configs/ant-dir.json
 python train_gentle.py ./configs/ant-dir.json
 python train_gentle.py ./configs/ant-dir-local.json
+python train_gentle.py ./configs/hermite/ant-dir-hermite.json
 ```
 
 Training logs are written under `./logs/ant-dir/gentle/`. The decoder is frozen
@@ -112,7 +114,7 @@ Global uses `M=2` draws from all training tasks with replacement and
 `beta=1.0` for nonnegative Dirichlet weights. Local uses `M` nearest neighbors
 and samples the interpolation fraction uniformly from zero to
 `virtual_interpolation_lambda_max`. These are starting values for comparison.
-The virtual task count, training schedule and other settings match within each pair.
+The virtual task count and training schedule match across all three methods.
 
 | Environment | Local M | Local maximum fraction |
 | --- | ---: | ---: |
@@ -122,6 +124,41 @@ The virtual task count, training schedule and other settings match within each p
 | hopper-rand-params | 1 | 0.10 |
 | point-robot | 1 | 0.20 |
 | walker-rand-params | 1 | 0.10 |
+
+### Hermite interpolation
+
+Use `--virtual_task_generation_mode hermite` to override an existing config.
+The six Hermite configs inherit the interpolation limits in the table above
+and can switch back with `--virtual_task_generation_mode local`.
+For a single seed, run
+
+```bash
+python train_gentle.py configs/hermite/ant-dir-hermite.json --seed_list 0 --gpu 0
+```
+
+For each sampling round the frozen decoder evaluates every training task
+on the same offline state-action pairs. The distance uses standardized reward
+predictions and, for Hopper and Walker, standardized next-state predictions
+averaged over coordinates. The sampler draws directed edges uniformly from
+the relative neighborhood graph. It interpolates in latent space, scaling
+the two tangents by the adjacent feedback distances.
+
+| Key under `algo_params` | Behavior in Hermite mode |
+| --- | --- |
+| `virtual_hermite_probes_per_task` | Up to 8 pairs per task by default, sampled from the current context. |
+| `virtual_hermite_strength` | 1 uses the full cubic curve. Set to 0 for linear interpolation on exactly the same graph. Intermediate values blend both. |
+| `virtual_interpolation_lambda_max` | Sample t uniformly from 0 to this limit in [0, 1]. Both edge orientations are available. |
+| `virtual_interpolation_max_distance` | Optional cutoff on distance to the closest real latent. Filtering can reduce the sample count. |
+| `M`, `beta` | Reserved for other modes. |
+
+At a chain endpoint the tangent follows its only edge. With two tasks
+(Cheetah-Dir), this gives linear interpolation. Edges at forks, ambiguous
+triangles and edges with excessive tangent corrections also use linear
+interpolation. If no distinct feedback pairs exist, this round skips virtual
+tasks. Hermite checkpoint export needs the encoder and decoder from the same
+iteration.
+
+### Consistency and replay
 
 For consistency training, sample offline states for real and virtual tasks,
 compute `a = policy(s, z)`, then `y = decoder(s, a, z)`. Train the encoder with
