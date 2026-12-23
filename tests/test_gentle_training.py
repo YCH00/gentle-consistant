@@ -1,0 +1,143 @@
+"""Exercise paired Global and Local configs on synthetic replay without MuJoCo."""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from configs.default import default_config
+from rlkit.torch import pytorch_util as ptu
+from rlkit.torch.algo.gentle import GENTLE
+from rlkit.torch.autoencoder import MlpDecoder, MlpEncoder
+from rlkit.torch.networks import FlattenMlp
+from rlkit.torch.sac.agent import Agent
+from rlkit.torch.sac.policies import TanhGaussianPolicy
+
+
+def make_algorithm(config):
+    args = {**default_config['algo_params'], **config['algo_params']}
+    latent = config.get('latent_size', default_config['latent_size'])
+    predict = args['use_next_obs_in_context']
+    dim = 6 if predict else 4
+    args.update(context_dim=dim, batch_size=4, replay_buffer_size=16,
+                relabel_buffer_size=16, virtual_transition_batch_size=5)
+    env = SimpleNamespace(observation_space=SimpleNamespace(flat_dim=2, shape=(2,)),
+                          action_space=SimpleNamespace(flat_dim=1, shape=(1,)))
+    encoder = MlpEncoder([8], latent, dim, output_activation=torch.tanh)
+    decoder = MlpDecoder(8, 1, latent, 1, 2, 1, predict)
+    policy = TanhGaussianPolicy([8], 2 + latent, latent, 1)
+    agent = Agent(latent, encoder, policy, **args)
+    critics = [FlattenMlp([8], 1, 3 + latent) for _ in range(2)]
+    tasks = list(range(config['n_train_tasks']))
+    with patch.object(GENTLE, 'init_buffer'):
+        algo = GENTLE(env, tasks, [], latent, [[agent, None], *critics, decoder, None], **args)
+    for buffer in (algo.train_buffer, algo.enc_replay_buffer):
+        for task in tasks:
+            for i in range(8):
+                s = np.array([i / 10, task])
+                buffer.add_sample(task, s, [s[0] + 0.1], 2., i % 2, s + 10, env_info={})
+    return algo
+
+
+class TrainingTest(unittest.TestCase):
+    def test_training(self):
+        ptu.set_gpu_mode(False)
+        configs = Path(__file__).resolve().parents[1] / 'configs'
+        names = {'ant-dir', 'cheetah-dir', 'cheetah-vel', 'point-robot',
+                 'hopper-rand-params', 'walker-rand-params'}
+        expected = names | {name + '-local' for name in names}
+        self.assertEqual({p.stem for p in configs.glob('*.json')}, expected)
+        for name in sorted(names):
+            shared = {}
+            for mode, suffix in [('global', ''), ('local', '-local')]:
+                with self.subTest(env=name, mode=mode):
+                    torch.manual_seed(42)
+                    np.random.seed(42)
+                    config = json.loads((configs / (name + suffix + '.json')).read_text())
+                    self.assertEqual(config['env_name'], name)
+                    args = config['algo_params'].copy()
+                    self.assertEqual(args.pop('virtual_task_generation_mode'), mode)
+                    self.assertNotIn('virtual_gaussian_noise_std', args)
+                    m = args.pop('M')
+                    if mode == 'global':
+                        self.assertTrue(2 <= m <= config['n_train_tasks'])
+                        self.assertTrue(0 < args.pop('beta') <= 1)
+                        self.assertNotIn('virtual_interpolation_lambda_max', args)
+                    else:
+                        self.assertTrue(1 <= m < config['n_train_tasks'])
+                        self.assertTrue(0 < args.pop('virtual_interpolation_lambda_max') <= 1)
+                        self.assertNotIn('beta', args)
+                    shared[mode] = {**config, 'algo_params': args}
+                    algo = make_algorithm(config)
+                    self.assertEqual(algo.virtual_task_generation_mode, mode)
+                    self.check_steps(algo, name in ('hopper-rand-params', 'walker-rand-params'))
+            if len(shared) == 2:
+                self.assertEqual(shared['global'], shared['local'], msg=name)
+
+    def check_steps(self, algo, predict):
+        self.assertEqual(algo.use_next_obs_in_context, predict)
+        start = algo.virtual_transition_weight_decay_start_itr
+        end = algo.virtual_transition_weight_decay_end_itr
+        self.assertLess(end, algo.num_iterations)
+        indices = [0, 1]
+        context = algo.sample_context(indices, b_size=4)
+        decoded, encoded, actor_inputs = [], [], []
+        algo.context_decoder.register_forward_hook(
+            lambda _, inputs, output: decoded.append((inputs, output.detach())))
+        algo.agent.context_encoder.register_forward_hook(
+            lambda _, inputs, output: encoded.append((inputs[0], output.detach())))
+        algo.qf1.register_forward_hook(
+            lambda _, inputs, output: actor_inputs.append((inputs[3].detach(), output.detach())))
+        q2_values = []
+        algo.qf2.register_forward_hook(lambda _, inputs, output: q2_values.append(output.detach()))
+        before = algo.agent.policy.last_fc.weight.detach().clone()
+        algo.itr = start
+        algo._take_step(indices, context)
+        torch.testing.assert_close(before, algo.agent.policy.last_fc.weight)
+        losses = algo.loss
+        self.assertEqual(losses['virtual_transition_loss_weight_current'], algo.virtual_transition_loss_weight)
+        _, ((s, a, z), y), ((vs, va, vz), vy) = decoded
+        with torch.no_grad():
+            pi = algo.agent.policy(len(s), 4, torch.cat([s, z], -1).flatten(0, 1), deterministic=True)[0]
+            torch.testing.assert_close(a, pi.reshape_as(a))
+        torch.testing.assert_close(encoded[-1][0], torch.cat([s, a, y], -1))
+        z_hat = encoded[-1][1].mean(dim=1)[len(indices):]
+        torch.testing.assert_close(vz, z_hat[:, None].expand(-1, 4, -1))
+        torch.testing.assert_close(va, vs[..., :1] + 0.1)
+        replay = algo.virtual_transition_buffer
+        count = algo.n_vt * 4
+        self.assertEqual(replay.size(), count)
+        np.testing.assert_allclose(replay._task_z[:count], vz.flatten(0, 1).numpy())
+        np.testing.assert_allclose(replay._rewards[:count], vy[..., :1].flatten(0, 1).numpy())
+        next_obs = vy[..., 1:] if predict else vs + 10
+        np.testing.assert_allclose(replay._next_obs[:count], next_obs.flatten(0, 1).numpy())
+
+        algo.itr = (start + end) // 2
+        algo._num_steps = 1
+        algo._take_step(indices, context)
+        self.assertFalse(torch.equal(before, algo.agent.policy.last_fc.weight))
+        w = algo.virtual_transition_loss_weight / 2
+        self.assertAlmostEqual(losses['virtual_transition_loss_weight_current'], w)
+        for key in ('batch_size', 'policy_q_batch_size', 'policy_bc_batch_size'):
+            self.assertEqual(losses['virtual_transition_' + key], 5)
+        expected = (8 * losses['real_qf_loss'] + 5 * w * losses['virtual_qf_loss']) / (8 + 5 * w)
+        self.assertAlmostEqual(losses['qf_loss'], expected, places=4)
+        errors = (actor_inputs[-1][0] - actor_inputs[-2][0]).square()
+        expected_bc = (errors[:8].sum() + w * errors[8:].sum()) / (8 + 5 * w)
+        self.assertAlmostEqual(losses['bc_loss'], expected_bc.item(), places=6)
+        q = torch.minimum(actor_inputs[-1][1], q2_values[-1])
+        self.assertEqual(q.shape, (13, 1))
+        weighted_q = torch.cat([q[:8], w * q[8:]])
+        expected_policy = -algo.bc_weight * weighted_q.sum() / weighted_q.abs().sum()
+        self.assertAlmostEqual(losses['policy_loss'], expected_policy.item(), places=5)
+
+        algo.itr = end
+        algo._num_steps = 3
+        algo._take_step(indices, context)
+        self.assertEqual(losses['virtual_transition_loss_weight_current'], 0)
+        self.assertEqual(losses['num_virtual_transitions_added'], 0)
+        self.assertEqual(losses['virtual_transition_batch_size'], 0)
+        self.assertEqual(losses['qf_loss'], losses['real_qf_loss'])

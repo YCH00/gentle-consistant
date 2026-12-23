@@ -23,9 +23,6 @@ class VirtualTaskReplayBuffer(object):
         self._next_obs = np.zeros((self._max_replay_buffer_size, obs_dim), dtype=np.float32)
         self._terminals = np.zeros((self._max_replay_buffer_size, 1), dtype='uint8')
         self._task_z = np.zeros((self._max_replay_buffer_size, latent_dim), dtype=np.float32)
-        self._weights = np.ones((self._max_replay_buffer_size, 1), dtype=np.float32)
-        self._cycle_errors = np.zeros((self._max_replay_buffer_size, 1), dtype=np.float32)
-        self._nearest_real_dists = np.zeros((self._max_replay_buffer_size, 1), dtype=np.float32)
         self.clear()
 
     def clear(self):
@@ -46,26 +43,10 @@ class VirtualTaskReplayBuffer(object):
             next_observations,
             terminals,
             task_z,
-            weights=None,
-            cycle_errors=None,
-            nearest_real_dists=None,
     ):
         n_samples = observations.shape[0]
         if n_samples <= 0:
             return
-
-        if weights is None:
-            weights = np.ones((n_samples, 1), dtype=np.float32)
-        else:
-            weights = np.asarray(weights, dtype=np.float32).reshape(n_samples, 1)
-        if cycle_errors is None:
-            cycle_errors = np.zeros((n_samples, 1), dtype=np.float32)
-        else:
-            cycle_errors = np.asarray(cycle_errors, dtype=np.float32).reshape(n_samples, 1)
-        if nearest_real_dists is None:
-            nearest_real_dists = np.zeros((n_samples, 1), dtype=np.float32)
-        else:
-            nearest_real_dists = np.asarray(nearest_real_dists, dtype=np.float32).reshape(n_samples, 1)
 
         if n_samples > self._max_replay_buffer_size:
             observations = observations[-self._max_replay_buffer_size:]
@@ -74,9 +55,6 @@ class VirtualTaskReplayBuffer(object):
             next_observations = next_observations[-self._max_replay_buffer_size:]
             terminals = terminals[-self._max_replay_buffer_size:]
             task_z = task_z[-self._max_replay_buffer_size:]
-            weights = weights[-self._max_replay_buffer_size:]
-            cycle_errors = cycle_errors[-self._max_replay_buffer_size:]
-            nearest_real_dists = nearest_real_dists[-self._max_replay_buffer_size:]
             n_samples = self._max_replay_buffer_size
 
         indices = (np.arange(n_samples) + self._top) % self._max_replay_buffer_size
@@ -86,9 +64,6 @@ class VirtualTaskReplayBuffer(object):
         self._next_obs[indices] = next_observations
         self._terminals[indices] = terminals
         self._task_z[indices] = task_z
-        self._weights[indices] = weights
-        self._cycle_errors[indices] = cycle_errors
-        self._nearest_real_dists[indices] = nearest_real_dists
         self._top = (self._top + n_samples) % self._max_replay_buffer_size
         self._size = min(self._size + n_samples, self._max_replay_buffer_size)
 
@@ -102,9 +77,6 @@ class VirtualTaskReplayBuffer(object):
             next_observations=self._next_obs[indices],
             terminals=self._terminals[indices],
             task_z=self._task_z[indices],
-            weights=self._weights[indices],
-            cycle_errors=self._cycle_errors[indices],
-            nearest_real_dists=self._nearest_real_dists[indices],
         )
 
 class GENTLE(OfflineMetaRLAlgorithm):
@@ -167,121 +139,17 @@ class GENTLE(OfflineMetaRLAlgorithm):
                 "got {}".format(self.virtual_gaussian_noise_std)
             )
         self.consistency_loss_weight        = kwargs.get('consistency_loss_weight', 1.0)
-        self.consistency_use_policy_relabel_data = kwargs.get('consistency_use_policy_relabel_data', True)
         self.virtual_transition_buffer_size = int(kwargs.get('virtual_transition_buffer_size', 50000))
         self.virtual_transition_batch_size  = int(kwargs.get('virtual_transition_batch_size', 256))
         self.virtual_transition_loss_weight = float(kwargs.get('virtual_transition_loss_weight', 1.0))
-        legacy_virtual_transition_train_policy = kwargs.get('virtual_transition_train_policy', None)
-        if legacy_virtual_transition_train_policy is None:
-            default_virtual_train_policy_q = True
-            default_virtual_train_policy_bc = False
-        else:
-            default_virtual_train_policy_q = bool(legacy_virtual_transition_train_policy)
-            default_virtual_train_policy_bc = bool(legacy_virtual_transition_train_policy)
-        self.virtual_transition_train_policy_q = kwargs.get(
-            'virtual_transition_train_policy_q',
-            default_virtual_train_policy_q,
-        )
-        self.virtual_transition_train_policy_bc = kwargs.get(
-            'virtual_transition_train_policy_bc',
-            default_virtual_train_policy_bc,
-        )
-        self.virtual_transition_use_cycle_weight = kwargs.get(
-            'virtual_transition_use_cycle_weight',
-            False,
-        )
-        self.virtual_transition_cycle_weight_temperature = float(
-            kwargs.get('virtual_transition_cycle_weight_temperature', 1.0)
-        )
-        if self.virtual_transition_cycle_weight_temperature <= 0.0:
-            raise ValueError('virtual_transition_cycle_weight_temperature must be positive')
-        self.virtual_transition_log_nearest_distance = kwargs.get(
-            'virtual_transition_log_nearest_distance',
-            False,
-        )
-        self.virtual_transition_use_recon_weight = kwargs.get(
-            'virtual_transition_use_recon_weight',
-            False,
-        )
-        self.virtual_transition_recon_weight_threshold = float(
-            kwargs.get('virtual_transition_recon_weight_threshold', 1.0)
-        )
-        self.virtual_transition_recon_weight_temperature = float(
-            kwargs.get('virtual_transition_recon_weight_temperature', 1.0)
-        )
-        self.virtual_transition_recon_weight_ema_alpha = float(
-            kwargs.get('virtual_transition_recon_weight_ema_alpha', 0.05)
-        )
-        self.virtual_transition_recon_weight_min = float(
-            kwargs.get('virtual_transition_recon_weight_min', 0.0)
-        )
-        self.virtual_transition_recon_weight_mode = kwargs.get(
-            'virtual_transition_recon_weight_mode',
-            'hinge_exp',
-        ).lower()
-        if self.virtual_transition_recon_weight_threshold < 0.0:
-            raise ValueError('virtual_transition_recon_weight_threshold must be non-negative')
-        if self.virtual_transition_recon_weight_temperature <= 0.0:
-            raise ValueError('virtual_transition_recon_weight_temperature must be positive')
-        if not (0.0 < self.virtual_transition_recon_weight_ema_alpha <= 1.0):
-            raise ValueError('virtual_transition_recon_weight_ema_alpha must be in (0, 1]')
-        if not (0.0 <= self.virtual_transition_recon_weight_min <= 1.0):
-            raise ValueError('virtual_transition_recon_weight_min must be in [0, 1]')
-        if self.virtual_transition_recon_weight_mode not in ('sigmoid', 'hinge_exp'):
-            raise ValueError(
-                "virtual_transition_recon_weight_mode must be 'sigmoid' or 'hinge_exp', "
-                "got '{}'".format(self.virtual_transition_recon_weight_mode)
-            )
-        self.virtual_transition_weight_schedule = kwargs.get(
-            'virtual_transition_weight_schedule',
-            'constant',
-        ).lower()
-        if self.virtual_transition_weight_schedule not in ('constant', 'linear_decay'):
-            raise ValueError(
-                "virtual_transition_weight_schedule must be either 'constant' "
-                "or 'linear_decay', got '{}'".format(self.virtual_transition_weight_schedule)
-            )
-        self.virtual_transition_weight_decay_start_itr = int(
-            kwargs.get('virtual_transition_weight_decay_start_itr', 0)
-        )
-        self.virtual_transition_weight_decay_end_itr = kwargs.get(
-            'virtual_transition_weight_decay_end_itr',
-            None,
-        )
-        if self.virtual_transition_weight_decay_end_itr is None:
-            self.virtual_transition_weight_decay_end_itr = max(
-                self.virtual_transition_weight_decay_start_itr + 1,
-                self.num_iterations - 1,
-            )
-        self.virtual_transition_weight_decay_end_itr = int(
-            self.virtual_transition_weight_decay_end_itr
-        )
-        self.virtual_transition_final_loss_weight = float(
-            kwargs.get('virtual_transition_final_loss_weight', 0.0)
-        )
-        if self.virtual_transition_loss_weight < 0.0:
+        self.virtual_transition_weight_decay_start_itr = int(kwargs['virtual_transition_weight_decay_start_itr'])
+        self.virtual_transition_weight_decay_end_itr = int(kwargs['virtual_transition_weight_decay_end_itr'])
+        if self.virtual_transition_loss_weight < 0:
             raise ValueError('virtual_transition_loss_weight must be non-negative')
-        if self.virtual_transition_final_loss_weight < 0.0:
-            raise ValueError('virtual_transition_final_loss_weight must be non-negative')
-        if self.virtual_transition_weight_decay_start_itr < 0:
-            raise ValueError('virtual_transition_weight_decay_start_itr must be non-negative')
-        if (
-            self.virtual_transition_weight_schedule == 'linear_decay'
-            and self.virtual_transition_weight_decay_end_itr <= self.virtual_transition_weight_decay_start_itr
-        ):
-            raise ValueError(
-                'virtual_transition_weight_decay_end_itr must be larger than '
-                'virtual_transition_weight_decay_start_itr when using linear_decay'
-            )
-        self.virtual_transition_use_policy_actions = kwargs.get('virtual_transition_use_policy_actions', False)
-        if self.virtual_transition_use_policy_actions and not self.use_next_obs_in_context:
-            print(
-                'Warning: virtual_transition_use_policy_actions=True with '
-                'use_next_obs_in_context=False reuses real next_obs, so generated virtual '
-                'transitions may pair policy actions with unmatched next observations.'
-            )
-        self._virtual_transition_recon_loss_ema = None
-        self._virtual_transition_recon_weight = 1.0
+        if not 0 <= self.virtual_transition_weight_decay_start_itr < self.virtual_transition_weight_decay_end_itr:
+            raise ValueError('Expected 0 <= decay start < decay end')
+        if self.policy_freq < 1:
+            raise ValueError('policy_freq must be positive')
 
         self.loss                           = {}
         self.plotter                        = plotter
@@ -345,64 +213,12 @@ class GENTLE(OfflineMetaRLAlgorithm):
         for param in module.parameters():
             param.requires_grad = requires_grad
 
-    def _get_virtual_transition_base_loss_weight(self):
-        if self.virtual_transition_weight_schedule == 'constant':
-            return self.virtual_transition_loss_weight
-
-        current_itr = int(getattr(self, 'itr', 0))
-        start_itr = self.virtual_transition_weight_decay_start_itr
-        end_itr = self.virtual_transition_weight_decay_end_itr
-        if current_itr <= start_itr:
-            return self.virtual_transition_loss_weight
-        if current_itr >= end_itr:
-            return self.virtual_transition_final_loss_weight
-
-        progress = float(current_itr - start_itr) / float(end_itr - start_itr)
-        return (
-            self.virtual_transition_loss_weight
-            + progress * (
-                self.virtual_transition_final_loss_weight
-                - self.virtual_transition_loss_weight
-            )
-        )
-
-    def _get_virtual_transition_recon_weight(self):
-        if not self.virtual_transition_use_recon_weight:
-            return 1.0
-        if self._virtual_transition_recon_loss_ema is None:
-            return 1.0
-
-        recon_loss = float(self._virtual_transition_recon_loss_ema)
-        threshold = self.virtual_transition_recon_weight_threshold
-        temperature = self.virtual_transition_recon_weight_temperature
-        min_weight = self.virtual_transition_recon_weight_min
-
-        if self.virtual_transition_recon_weight_mode == 'sigmoid':
-            scaled_error = np.clip((recon_loss - threshold) / temperature, -60.0, 60.0)
-            confidence = 1.0 / (1.0 + np.exp(scaled_error))
-        else:
-            excess_error = max(recon_loss - threshold, 0.0)
-            confidence = np.exp(-excess_error / temperature)
-        return float(min_weight + (1.0 - min_weight) * confidence)
-
-    def _update_virtual_transition_recon_weight(self, recon_loss):
-        recon_loss_value = float(recon_loss.detach().item())
-        if self._virtual_transition_recon_loss_ema is None:
-            self._virtual_transition_recon_loss_ema = recon_loss_value
-        else:
-            alpha = self.virtual_transition_recon_weight_ema_alpha
-            self._virtual_transition_recon_loss_ema = (
-                (1.0 - alpha) * self._virtual_transition_recon_loss_ema
-                + alpha * recon_loss_value
-            )
-        self._virtual_transition_recon_weight = self._get_virtual_transition_recon_weight()
-        return self._virtual_transition_recon_weight
-
     def _get_virtual_transition_loss_weight(self):
-        return (
-            self._get_virtual_transition_base_loss_weight()
-            * self._virtual_transition_recon_weight
-        )
+        start = self.virtual_transition_weight_decay_start_itr
+        end = self.virtual_transition_weight_decay_end_itr
+        itr = int(getattr(self, 'itr', 0))
+        remaining = max(0, end - max(start, itr))
+        return self.virtual_transition_loss_weight * (remaining / (end - start))
 
     ##### Data handling #####
     def unpack_batch(self, batch, sparse_reward=False):
@@ -419,14 +235,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
     
     def sample_sac(self, indices):
         ''' sample batch of training data from a list of tasks for training the actor-critic '''
-        # this batch consists of transitions sampled randomly from replay buffer
-        # rewards are always dense
-        batches = [ptu.np_to_pytorch_batch(self.train_buffer.random_batch(idx, batch_size=self.batch_size)) for idx in indices]
-        unpacked = [self.unpack_batch(batch) for batch in batches]
-        # group like elements together
-        unpacked = [[x[i] for x in unpacked] for i in range(len(unpacked[0]))]
-        unpacked = [torch.cat(x, dim=0) for x in unpacked]
-        return unpacked
+        return self.sample_transition_batch(indices, self.batch_size)
 
     def sample_context(self, indices, b_size=None):
         ''' sample batch of context from a list of tasks from the replay buffer '''
@@ -464,120 +273,27 @@ class GENTLE(OfflineMetaRLAlgorithm):
             return None
         batch_size = min(batch_size, self.virtual_transition_buffer.num_steps_can_sample())
         batch = ptu.np_to_pytorch_batch(self.virtual_transition_buffer.random_batch(batch_size))
-        obs = batch['observations'][None, ...]
-        actions = batch['actions'][None, ...]
-        rewards = batch['rewards'][None, ...]
-        next_obs = batch['next_observations'][None, ...]
-        terms = batch['terminals'][None, ...]
-        task_z = batch['task_z']
-        weights = batch['weights']
-        cycle_errors = batch['cycle_errors']
-        nearest_real_dists = batch['nearest_real_dists']
-        return obs, actions, rewards, next_obs, terms, task_z, weights, cycle_errors, nearest_real_dists
+        return batch
 
     @torch.no_grad()
-    def add_virtual_transitions_to_buffer(self, virtual_task_z, batch_size):
-        empty_stats = {
-            'virtual_transition_cycle_error_added_mean': 0.0,
-            'virtual_transition_cycle_error_added_max': 0.0,
-            'virtual_transition_quality_weight_added_mean': 0.0,
-            'virtual_transition_quality_weight_added_min': 0.0,
-            'virtual_transition_nearest_real_dist_added_mean': 0.0,
-            'virtual_transition_nearest_real_dist_added_max': 0.0,
-        }
-        if self.virtual_transition_buffer is None or virtual_task_z is None:
-            return 0, empty_stats
-        if len(virtual_task_z) == 0:
-            return 0, empty_stats
+    def add_virtual_transitions_to_buffer(self, virtual_z_hat, batch_size):
+        if self.virtual_transition_buffer is None or virtual_z_hat is None or not len(virtual_z_hat):
+            return 0
 
-        num_virtual_tasks = virtual_task_z.size(0)
-        anchor_task_indices = np.random.choice(self.train_tasks, size=num_virtual_tasks, replace=True)
-        anchor_obs, anchor_actions, _, anchor_next_obs, anchor_terms = self.sample_transition_batch(
-            anchor_task_indices,
-            batch_size,
-        )
-        repeated_virtual_z = virtual_task_z.detach().unsqueeze(1).expand(-1, batch_size, -1)
-
-        if self.virtual_transition_use_policy_actions:
-            policy_inputs = torch.cat(
-                [
-                    anchor_obs.reshape(-1, self.obs_dim),
-                    repeated_virtual_z.reshape(-1, self.latent_dim),
-                ],
-                dim=-1,
-            )
-            virtual_actions = self.agent.policy(
-                num_virtual_tasks,
-                batch_size,
-                policy_inputs,
-                reparameterize=True,
-                return_log_prob=True,
-            )[0].reshape(num_virtual_tasks, batch_size, self.action_dim)
-        else:
-            virtual_actions = anchor_actions
-
-        decoder_output = self.context_decoder(anchor_obs, virtual_actions, repeated_virtual_z)
+        # Keep each offline action paired with its own state and terminal flag.
+        indices = np.random.choice(self.train_tasks, size=len(virtual_z_hat), replace=True)
+        obs, actions, _, next_obs, terms = self.sample_transition_batch(indices, batch_size)
+        z = virtual_z_hat.detach().unsqueeze(1).expand(-1, batch_size, -1)
+        prediction = self.context_decoder(obs, actions, z)
+        rewards = prediction[..., :1]
         if self.use_next_obs_in_context:
-            virtual_rewards = decoder_output[:, :, :1]
-            virtual_next_obs = decoder_output[:, :, 1:]
-        else:
-            virtual_rewards = decoder_output
-            virtual_next_obs = anchor_next_obs
+            next_obs = prediction[..., 1:]
 
-        quality_weights = torch.ones(num_virtual_tasks, 1, device=virtual_task_z.device)
-        cycle_errors = torch.zeros(num_virtual_tasks, 1, device=virtual_task_z.device)
-        if self.virtual_transition_use_cycle_weight:
-            virtual_context = torch.cat([anchor_obs, virtual_actions, decoder_output], dim=-1)
-            reconstructed_z = self._get_context_embedding(virtual_context, sample=False)
-            cycle_errors = torch.sqrt(
-                torch.mean((reconstructed_z - virtual_task_z.detach()) ** 2, dim=-1, keepdim=True)
-                + 1e-8
-            )
-            quality_weights = torch.exp(
-                -cycle_errors / self.virtual_transition_cycle_weight_temperature
-            )
-
-        nearest_real_dists = torch.zeros(num_virtual_tasks, 1, device=virtual_task_z.device)
-        if self.virtual_transition_log_nearest_distance:
-            real_task_indices = np.asarray(self.train_tasks)
-            real_context = self.sample_context(real_task_indices, b_size=batch_size)
-            real_task_z = self._get_context_embedding(real_context, sample=False).detach()
-            nearest_real_dists = torch.cdist(
-                virtual_task_z.detach(),
-                real_task_z,
-            ).min(dim=1, keepdim=True)[0]
-            nearest_real_dists = nearest_real_dists / max(float(np.sqrt(self.latent_dim)), 1.0)
-
-        flat_obs = anchor_obs.reshape(-1, self.obs_dim)
-        flat_actions = virtual_actions.reshape(-1, self.action_dim)
-        flat_rewards = virtual_rewards.reshape(-1, 1)
-        flat_next_obs = virtual_next_obs.reshape(-1, self.obs_dim)
-        flat_terms = anchor_terms.reshape(-1, 1)
-        flat_task_z = repeated_virtual_z.reshape(-1, self.latent_dim)
-        flat_quality_weights = quality_weights.unsqueeze(1).expand(-1, batch_size, -1).reshape(-1, 1)
-        flat_cycle_errors = cycle_errors.unsqueeze(1).expand(-1, batch_size, -1).reshape(-1, 1)
-        flat_nearest_real_dists = nearest_real_dists.unsqueeze(1).expand(-1, batch_size, -1).reshape(-1, 1)
-
-        self.virtual_transition_buffer.add_batch(
-            ptu.get_numpy(flat_obs),
-            ptu.get_numpy(flat_actions),
-            ptu.get_numpy(flat_rewards),
-            ptu.get_numpy(flat_next_obs),
-            ptu.get_numpy(flat_terms),
-            ptu.get_numpy(flat_task_z),
-            weights=ptu.get_numpy(flat_quality_weights),
-            cycle_errors=ptu.get_numpy(flat_cycle_errors),
-            nearest_real_dists=ptu.get_numpy(flat_nearest_real_dists),
-        )
-        stats = {
-            'virtual_transition_cycle_error_added_mean': cycle_errors.mean().item(),
-            'virtual_transition_cycle_error_added_max': cycle_errors.max().item(),
-            'virtual_transition_quality_weight_added_mean': quality_weights.mean().item(),
-            'virtual_transition_quality_weight_added_min': quality_weights.min().item(),
-            'virtual_transition_nearest_real_dist_added_mean': nearest_real_dists.mean().item(),
-            'virtual_transition_nearest_real_dist_added_max': nearest_real_dists.max().item(),
-        }
-        return flat_obs.size(0), stats
+        self.virtual_transition_buffer.add_batch(*(
+            ptu.get_numpy(x.flatten(0, 1))
+            for x in (obs, actions, rewards, next_obs, terms, z)
+        ))
+        return len(indices) * batch_size
 
     def _product_of_gaussians(self, mus, sigmas_squared):
         sigmas_squared = torch.clamp(sigmas_squared, min=1e-7)
@@ -604,50 +320,15 @@ class GENTLE(OfflineMetaRLAlgorithm):
         return torch.mean(params, dim=1)
 
     @torch.no_grad()
-    def _build_consistency_context(self, task_z, batch_size, anchor_task_indices=None, use_policy_relabel_data=None):
-        if task_z is None or len(task_z) == 0:
-            return None
-
-        task_z = task_z.detach()
-        num_tasks = task_z.size(0)
-        if anchor_task_indices is None:
-            anchor_task_indices = np.random.choice(self.train_tasks, size=num_tasks, replace=True)
-        else:
-            anchor_task_indices = np.asarray(anchor_task_indices)
-            if len(anchor_task_indices) != num_tasks:
-                raise ValueError(
-                    'anchor_task_indices must have the same length as task_z: '
-                    '{} vs {}'.format(len(anchor_task_indices), num_tasks)
-                )
-
-        anchor_context = self.sample_context(anchor_task_indices, b_size=batch_size)
-        anchor_obs = anchor_context[:, :, :self.obs_dim]
-        repeated_task_z = task_z.unsqueeze(1).expand(-1, batch_size, -1)
-        if use_policy_relabel_data is None:
-            use_policy_relabel_data = self.consistency_use_policy_relabel_data
-
-        if use_policy_relabel_data:
-            policy_inputs = torch.cat(
-                [
-                    anchor_obs.reshape(-1, self.obs_dim),
-                    repeated_task_z.reshape(-1, self.latent_dim),
-                ],
-                dim=-1,
-            )
-            fake_actions = self.agent.policy(
-                num_tasks,
-                batch_size,
-                policy_inputs,
-                reparameterize=True,
-                return_log_prob=True,
-            )[0].reshape(num_tasks, batch_size, self.action_dim)
-        else:
-            fake_task_indices = self._sample_mismatched_task_indices(anchor_task_indices)
-            fake_context = self.sample_context(fake_task_indices, b_size=batch_size)
-            fake_actions = fake_context[:, :, self.obs_dim:self.obs_dim + self.action_dim]
-
-        fake_r_next_s = self.context_decoder(anchor_obs, fake_actions, repeated_task_z)
-        return torch.cat([anchor_obs, fake_actions, fake_r_next_s], dim=-1)
+    def _build_consistency_context(self, task_z, batch_size, anchor_task_indices):
+        obs = self.sample_transition_batch(anchor_task_indices, batch_size)[0]
+        z = task_z.unsqueeze(1).expand(-1, batch_size, -1)
+        policy_inputs = torch.cat([obs, z], dim=-1).flatten(0, 1)
+        actions = self.agent.policy(
+            len(task_z), batch_size, policy_inputs, deterministic=True
+        )[0].reshape(len(task_z), batch_size, self.action_dim)
+        y = self.context_decoder(obs, actions, z)
+        return torch.cat([obs, actions, y], dim=-1)
 
     @torch.no_grad()
     def _sample_virtual_task_embeddings(self, batch_size):
@@ -773,32 +454,18 @@ class GENTLE(OfflineMetaRLAlgorithm):
         virtual_zs = np.concatenate(virtual_zs, axis=0)
         return virtual_zs[np.newaxis, ...]
 
-    def _compute_consistency_loss(self, task_z, batch_size, anchor_task_indices=None, use_policy_relabel_data=None):
-        if task_z is None:
-            return ptu.zeros(1).squeeze()
+    def _compute_consistency_loss(self, indices, virtual_task_z, batch_size):
+        # Real tasks come first. Only the virtual suffix of z_hat enters replay.
+        target_z = self.agent.z_means.detach()
+        anchors = np.asarray(indices)
+        if virtual_task_z is not None:
+            target_z = torch.cat([target_z, virtual_task_z.detach()], dim=0)
+            virtual_anchors = np.random.choice(self.train_tasks, size=len(virtual_task_z))
+            anchors = np.concatenate([anchors, virtual_anchors])
+        context = self._build_consistency_context(target_z, batch_size, anchors)
+        z_hat = self._get_context_embedding(context, sample=False)
+        return F.mse_loss(z_hat, target_z), z_hat[len(indices):].detach()
 
-        task_z = task_z.detach()
-        fake_context = self._build_consistency_context(
-            task_z,
-            batch_size,
-            anchor_task_indices=anchor_task_indices,
-            use_policy_relabel_data=use_policy_relabel_data,
-        )
-        if fake_context is None:
-            return ptu.zeros(1).squeeze()
-        fake_task_z = self._get_context_embedding(fake_context, sample=False)
-        return F.mse_loss(fake_task_z, task_z)
-    
-    def _sample_mismatched_task_indices(self, task_indices):
-        task_indices = np.asarray(task_indices)
-        train_tasks = np.asarray(self.train_tasks)
-        if len(train_tasks) <= 1:
-            return np.random.choice(train_tasks, size=len(task_indices), replace=True)
-        return np.asarray([
-            np.random.choice(train_tasks[train_tasks != task_idx])
-            for task_idx in task_indices
-        ])    
-    
     def get_relabel_output(self, obs, actions, task_indices):
         with torch.no_grad():
             relabel_output, relabel_std = self.task_dynamics.step(obs, actions, task_indices, return_std=True)
@@ -918,203 +585,61 @@ class GENTLE(OfflineMetaRLAlgorithm):
         reward_in_context = context[:, :, obs_dim + action_dim].cpu().numpy()
         self.loss["non_sparse_ratio"] = len(reward_in_context[np.nonzero(reward_in_context)]) / np.size(reward_in_context)
 
-        num_tasks = len(indices)
-        # data is (task, batch, feat)
-        obs, actions, rewards, next_obs, terms = self.sample_sac(indices)
-
-        policy_outputs, task_z, task_z_vars= self.agent(obs, context, task_indices=indices)
-        new_actions, policy_mean, policy_log_std, log_pi = policy_outputs[:4]
-        with torch.no_grad():
-            next_actions = self.agent.get_target_policy_action(next_obs, context, task_indices=indices)	
-            noise = (torch.randn_like(next_actions) * self.policy_noise).clamp(-self.noise_clip, self.noise_clip)
-            next_actions = (next_actions + noise).clamp(-self.max_action, self.max_action)
-
-        # flattens out the task dimension
-        t, b, _ = obs.size()
-        obs = obs.view(t * b, -1)
-        actions = actions.view(t * b, -1)
-        next_obs = next_obs.view(t * b, -1)
-        next_actions = next_actions.view(t * b, -1)
-
-        c_mb, c_b, _ = context.size()
-
-
+        self.agent.infer_posterior(context, task_indices=indices)
+        c_b = context.size(1)
         r_next_s = context[...,obs_dim+action_dim:]
         context_task_z = self.agent.z.unsqueeze(1).expand(-1, c_b, -1)
         pred_r_next_s = self.context_decoder(context[...,:obs_dim], context[...,obs_dim:obs_dim+action_dim], context_task_z)
         recon_loss = torch.mean((r_next_s - pred_r_next_s)**2)
-        current_virtual_transition_recon_weight = self._update_virtual_transition_recon_weight(recon_loss)
-        current_virtual_transition_base_loss_weight = self._get_virtual_transition_base_loss_weight()
-        consistency_task_z = self.agent.z_means
-        consistency_anchor_task_indices = np.asarray(indices)
-        # consistency_anchor_task_indices = self._sample_mismatched_task_indices(indices)
-        current_virtual_transition_loss_weight = self._get_virtual_transition_loss_weight()
-        with torch.no_grad():
-            virtual_task_z = self._sample_virtual_task_embeddings(c_b)
-        if current_virtual_transition_loss_weight > 0.0:
-            num_virtual_transitions_added, virtual_add_stats = self.add_virtual_transitions_to_buffer(
-                virtual_task_z,
-                c_b,
-            )
-        else:
-            num_virtual_transitions_added = 0
-            virtual_add_stats = {
-                'virtual_transition_cycle_error_added_mean': 0.0,
-                'virtual_transition_cycle_error_added_max': 0.0,
-                'virtual_transition_quality_weight_added_mean': 0.0,
-                'virtual_transition_quality_weight_added_min': 0.0,
-                'virtual_transition_nearest_real_dist_added_mean': 0.0,
-                'virtual_transition_nearest_real_dist_added_max': 0.0,
-            }
-        if virtual_task_z is not None:
-            virtual_anchor_task_indices = np.random.choice(
-                self.train_tasks,
-                size=len(virtual_task_z),
-                replace=True,
-            )
-            consistency_task_z = torch.cat([consistency_task_z, virtual_task_z], dim=0)
-            consistency_anchor_task_indices = np.concatenate([
-                consistency_anchor_task_indices,
-                virtual_anchor_task_indices,
-            ])
-        consistency_loss = self._compute_consistency_loss(
-            consistency_task_z,
-            c_b,
-            anchor_task_indices=consistency_anchor_task_indices,
-        )
+        virtual_weight = self._get_virtual_transition_loss_weight()
+        virtual_task_z = self._sample_virtual_task_embeddings(c_b)
+        consistency_loss, virtual_z_hat = self._compute_consistency_loss(indices, virtual_task_z, c_b)
+        num_virtual_transitions_added = 0
+        if virtual_weight > 0:
+            num_virtual_transitions_added = self.add_virtual_transitions_to_buffer(virtual_z_hat, c_b)
         context_loss = self.recon_loss_weight * recon_loss
         self.loss['recon_loss'] = recon_loss.item()
         self.loss['context_loss'] = context_loss.item()
         self.loss['consistency_loss'] = consistency_loss.item()
         self.loss['num_virtual_tasks'] = 0 if virtual_task_z is None else len(virtual_task_z)
         self.loss['num_virtual_transitions_added'] = num_virtual_transitions_added
-        self.loss['virtual_transition_base_loss_weight_current'] = current_virtual_transition_base_loss_weight
-        self.loss['virtual_transition_loss_weight_current'] = current_virtual_transition_loss_weight
-        self.loss['virtual_transition_recon_weight_current'] = current_virtual_transition_recon_weight
-        self.loss['virtual_transition_recon_loss_ema'] = (
-            0.0
-            if self._virtual_transition_recon_loss_ema is None
-            else self._virtual_transition_recon_loss_ema
-        )
-        self.loss['virtual_transition_use_recon_weight'] = int(
-            self.virtual_transition_use_recon_weight
-        )
+        self.loss['virtual_transition_loss_weight_current'] = virtual_weight
         self.loss['virtual_transition_buffer_size'] = (
             0 if self.virtual_transition_buffer is None else self.virtual_transition_buffer.size()
         )
-        self.loss.update(virtual_add_stats)
         encoder_total_loss = context_loss + self.consistency_loss_weight * consistency_loss
         
         self.context_optimizer.zero_grad()
         encoder_total_loss.backward()
         self.context_optimizer.step()
         
-        real_sac_batch_size = t * b
-        critic_obs = obs
-        critic_actions = actions
-        critic_rewards = rewards.view(real_sac_batch_size, -1)
-        critic_next_obs = next_obs
-        critic_terms = terms.view(real_sac_batch_size, -1)
-        critic_task_z = task_z
-        critic_next_actions = next_actions
-        critic_weights = ptu.ones(real_sac_batch_size, 1)
-
-        policy_q_obs = obs
-        policy_q_task_z = task_z
-        policy_q_new_actions = new_actions
-        policy_q_weights = ptu.ones(real_sac_batch_size, 1)
-
-        bc_actions = actions
-        bc_new_actions = new_actions
-        bc_weights = ptu.ones(real_sac_batch_size, 1)
-        virtual_qf_loss = ptu.zeros(1).squeeze()
-        virtual_bc_loss = ptu.zeros(1).squeeze()
-
-        virtual_batch = None
-        if current_virtual_transition_loss_weight > 0.0:
-            virtual_batch = self.sample_virtual_sac(self.virtual_transition_batch_size)
+        # TD3+BC uses one batch and one set of sample weights for all three terms.
+        obs, actions, rewards, next_obs, terms = self.sample_sac(indices)
+        real_sac_batch_size = obs.size(0) * obs.size(1)
+        task_z = self.agent.z.detach().repeat_interleave(obs.size(1), dim=0)
+        batch = [x.flatten(0, 1) for x in (obs, actions, rewards, next_obs, terms)] + [task_z]
+        critic_weights = rewards.new_ones(real_sac_batch_size, 1)
         virtual_batch_size = 0
-        virtual_quality_weight_sample_mean = 0.0
-        virtual_effective_weight_sample_mean = 0.0
-        virtual_cycle_error_sample_mean = 0.0
-        virtual_nearest_real_dist_sample_mean = 0.0
+        virtual_batch = self.sample_virtual_sac(self.virtual_transition_batch_size) if virtual_weight > 0 else None
         if virtual_batch is not None:
-            (
-                v_obs,
-                v_actions,
-                v_rewards,
-                v_next_obs,
-                v_terms,
-                v_task_z,
-                v_quality_weights,
-                v_cycle_errors,
-                v_nearest_real_dists,
-            ) = virtual_batch
-            _, virtual_batch_size, _ = v_obs.size()
-            flat_v_obs = v_obs.view(virtual_batch_size, -1)
-            flat_v_actions = v_actions.view(virtual_batch_size, -1)
-            flat_v_rewards = v_rewards.view(virtual_batch_size, -1)
-            flat_v_next_obs = v_next_obs.view(virtual_batch_size, -1)
-            flat_v_terms = v_terms.view(virtual_batch_size, -1)
-
-            with torch.no_grad():
-                virtual_next_actions = self.agent.get_target_policy_action(
-                    v_next_obs,
-                    None,
-                    given_z=v_task_z,
-                )
-                virtual_noise = (
-                    torch.randn_like(virtual_next_actions) * self.policy_noise
-                ).clamp(-self.noise_clip, self.noise_clip)
-                virtual_next_actions = (
-                    virtual_next_actions + virtual_noise
-                ).clamp(-self.max_action, self.max_action)
-
-            virtual_weights = v_quality_weights * current_virtual_transition_loss_weight
-            virtual_quality_weight_sample_mean = v_quality_weights.mean().item()
-            virtual_effective_weight_sample_mean = virtual_weights.mean().item()
-            virtual_cycle_error_sample_mean = v_cycle_errors.mean().item()
-            virtual_nearest_real_dist_sample_mean = v_nearest_real_dists.mean().item()
-            critic_obs = torch.cat([critic_obs, flat_v_obs], dim=0)
-            critic_actions = torch.cat([critic_actions, flat_v_actions], dim=0)
-            critic_rewards = torch.cat([critic_rewards, flat_v_rewards], dim=0)
-            critic_next_obs = torch.cat([critic_next_obs, flat_v_next_obs], dim=0)
-            critic_terms = torch.cat([critic_terms, flat_v_terms], dim=0)
-            critic_task_z = torch.cat([critic_task_z, v_task_z], dim=0)
-            critic_next_actions = torch.cat([critic_next_actions, virtual_next_actions], dim=0)
+            keys = ('observations', 'actions', 'rewards', 'next_observations', 'terminals', 'task_z')
+            batch = [torch.cat([real, virtual_batch[key]], dim=0) for real, key in zip(batch, keys)]
+            virtual_batch_size = virtual_batch['actions'].size(0)
+            virtual_weights = rewards.new_full((virtual_batch_size, 1), virtual_weight)
             critic_weights = torch.cat([critic_weights, virtual_weights], dim=0)
 
-            if (
-                self.virtual_transition_train_policy_q
-                or self.virtual_transition_train_policy_bc
-            ):
-                virtual_actor_inputs = torch.cat([flat_v_obs, v_task_z.detach()], dim=-1)
-                virtual_new_actions = self.agent.policy(
-                    1,
-                    virtual_batch_size,
-                    virtual_actor_inputs,
-                    reparameterize=True,
-                    return_log_prob=True,
-                )[0]
-                virtual_bc_loss = torch.mean((virtual_new_actions - flat_v_actions) ** 2)
-
-                if self.virtual_transition_train_policy_q:
-                    policy_q_obs = torch.cat([policy_q_obs, flat_v_obs], dim=0)
-                    policy_q_task_z = torch.cat([policy_q_task_z, v_task_z], dim=0)
-                    policy_q_new_actions = torch.cat([policy_q_new_actions, virtual_new_actions], dim=0)
-                    policy_q_weights = torch.cat([policy_q_weights, virtual_weights], dim=0)
-
-                if self.virtual_transition_train_policy_bc:
-                    bc_actions = torch.cat([bc_actions, flat_v_actions], dim=0)
-                    bc_new_actions = torch.cat([bc_new_actions, virtual_new_actions], dim=0)
-                    bc_weights = torch.cat([bc_weights, virtual_weights], dim=0)
-
+        critic_obs, critic_actions, critic_rewards, critic_next_obs, critic_terms, critic_task_z = batch
         critic_batch_size = critic_obs.size(0)
         critic_weight_sum = critic_weights.sum().clamp(min=1e-6)
 
         q1_pred = self.qf1(1, critic_batch_size, critic_obs, critic_actions, critic_task_z.detach())
         q2_pred = self.qf2(1, critic_batch_size, critic_obs, critic_actions, critic_task_z.detach())
         with torch.no_grad():
+            next_actions = self.agent.get_target_policy_action(
+                critic_next_obs.unsqueeze(0), None, given_z=critic_task_z
+            )
+            noise = (torch.randn_like(next_actions) * self.policy_noise).clamp(-self.noise_clip, self.noise_clip)
+            critic_next_actions = (next_actions + noise).clamp(-self.max_action, self.max_action)
             target_q1 = self.target_qf1(
                 1,
                 critic_batch_size,
@@ -1136,19 +661,16 @@ class GENTLE(OfflineMetaRLAlgorithm):
         qf_element_loss = (q1_pred - target_q) ** 2 + (q2_pred - target_q) ** 2
         qf_loss = (qf_element_loss * critic_weights).sum() / critic_weight_sum
         real_qf_loss = torch.mean(qf_element_loss[:real_sac_batch_size])
+        virtual_qf_loss = qf_loss.new_zeros(())
         if virtual_batch_size > 0:
             virtual_qf_loss = torch.mean(qf_element_loss[real_sac_batch_size:])
         self.qf1_optimizer.zero_grad()
         self.qf2_optimizer.zero_grad()
-        qf_loss.backward(retain_graph=True)
+        qf_loss.backward()
         self.loss["qf_loss"] = qf_loss.item()
         self.loss["real_qf_loss"] = real_qf_loss.item()
         self.loss["virtual_qf_loss"] = virtual_qf_loss.item()
         self.loss["virtual_transition_batch_size"] = virtual_batch_size
-        self.loss["virtual_transition_quality_weight_sample_mean"] = virtual_quality_weight_sample_mean
-        self.loss["virtual_transition_effective_weight_sample_mean"] = virtual_effective_weight_sample_mean
-        self.loss["virtual_transition_cycle_error_sample_mean"] = virtual_cycle_error_sample_mean
-        self.loss["virtual_transition_nearest_real_dist_sample_mean"] = virtual_nearest_real_dist_sample_mean
         self.loss["q_target"] = torch.mean(target_q).item()
         self.loss["q1_pred"] = torch.mean(q1_pred).item()
         self.loss["q2_pred"] = torch.mean(q2_pred).item()
@@ -1156,42 +678,39 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.qf2_optimizer.step()
         self._set_requires_grad(self.qf1, False)
         self._set_requires_grad(self.qf2, False)
-        policy_q_batch_size = policy_q_obs.size(0)
-        policy_q_weight_sum = policy_q_weights.sum().clamp(min=1e-6)
-        Q = self._min_q(
-            1,
-            policy_q_batch_size,
-            policy_q_obs,
-            policy_q_new_actions,
-            policy_q_task_z.detach(),
-        )
-        weighted_abs_q = (Q.abs() * policy_q_weights).sum() / policy_q_weight_sum
-        lmbda = self.bc_weight / weighted_abs_q.detach().clamp(min=1e-6)
-        policy_loss = -lmbda * (Q * policy_q_weights).sum() / policy_q_weight_sum
-        bc_weight_sum = bc_weights.sum().clamp(min=1e-6)
-        bc_element_loss = torch.mean((bc_new_actions - bc_actions) ** 2, dim=1, keepdim=True)
-        bc_loss = (bc_element_loss * bc_weights).sum() / bc_weight_sum
+        update_actor = (self._num_steps + 1) % self.policy_freq == 0
+        with torch.set_grad_enabled(update_actor):
+            policy_inputs = torch.cat([critic_obs, critic_task_z], dim=-1)
+            new_actions, policy_mean = self.agent.policy(
+                1, critic_batch_size, policy_inputs, deterministic=True
+            )[:2]
+            q = self._min_q(1, critic_batch_size, critic_obs, new_actions, critic_task_z)
+            weighted_abs_q = (q.detach().abs() * critic_weights).sum() / critic_weight_sum
+            lmbda = self.bc_weight / weighted_abs_q.clamp(min=1e-6)
+            policy_loss = -lmbda * (q * critic_weights).sum() / critic_weight_sum
+            bc_errors = (new_actions - critic_actions).square().mean(dim=1, keepdim=True)
+            bc_loss = (bc_errors * critic_weights).sum() / critic_weight_sum
+            policy_total_loss = policy_loss + bc_loss
 
-        policy_total_loss = policy_loss + bc_loss
+        virtual_bc_loss = bc_errors[real_sac_batch_size:].mean() if virtual_batch_size else bc_loss.new_zeros(())
         self.loss["policy_loss"] = policy_loss.item()
         self.loss["bc_loss"] = bc_loss.item()
         self.loss["virtual_transition_bc_mse"] = virtual_bc_loss.item()
-        self.loss["virtual_transition_policy_q_batch_size"] = policy_q_batch_size - real_sac_batch_size
-        self.loss["virtual_transition_policy_bc_batch_size"] = bc_actions.size(0) - real_sac_batch_size
-        self.loss["virtual_transition_train_policy_q"] = int(self.virtual_transition_train_policy_q)
-        self.loss["virtual_transition_train_policy_bc"] = int(self.virtual_transition_train_policy_bc)
+        self.loss["actor_updated"] = int(update_actor)
+        self.loss["virtual_transition_policy_q_batch_size"] = virtual_batch_size
+        self.loss["virtual_transition_policy_bc_batch_size"] = virtual_batch_size
         self.loss['encoder_total_loss'] = encoder_total_loss.item()
         self.loss['policy_total_loss'] = policy_total_loss.item()
 
-        self.policy_optimizer.zero_grad()
-        policy_total_loss.backward()
-        self.policy_optimizer.step()
+        if update_actor:
+            self.policy_optimizer.zero_grad()
+            policy_total_loss.backward()
+            self.policy_optimizer.step()
+            self._update_target_network(self.qf1, self.target_qf1)
+            self._update_target_network(self.qf2, self.target_qf2)
+            self._update_target_network(self.agent.policy, self.agent.target_policy)
         self._set_requires_grad(self.qf1, True)
         self._set_requires_grad(self.qf2, True)
-
-        self._update_target_network(self.qf1, self.target_qf1)
-        self._update_target_network(self.qf2, self.target_qf2)
-        self._update_target_network(self.agent.policy, self.agent.target_policy)
 
         # save some statistics for eval
         if self.eval_statistics is None:

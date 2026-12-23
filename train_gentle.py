@@ -1,3 +1,4 @@
+import copy
 import os
 import numpy as np
 import click
@@ -233,25 +234,9 @@ def deep_update_dict(fr, to):
 @click.option('--path_to_weights', default=None)
 @click.option('--M', 'virtual_neighbor_candidates', type=int, default=None)
 @click.option('--virtual_interpolation_lambda_max', type=float, default=None)
-@click.option('--consistency_use_policy_relabel_data', type=bool, default=None)
-@click.option('--virtual_transition_use_policy_actions', type=bool, default=None)
 @click.option('--virtual_transition_loss_weight', type=float, default=None)
-@click.option('--virtual_transition_weight_schedule', type=click.Choice(['constant', 'linear_decay']), default=None)
 @click.option('--virtual_transition_weight_decay_start_itr', type=int, default=None)
 @click.option('--virtual_transition_weight_decay_end_itr', type=int, default=None)
-@click.option('--virtual_transition_final_loss_weight', type=float, default=None)
-@click.option('--virtual_transition_train_policy', type=bool, default=None)
-@click.option('--virtual_transition_train_policy_q', type=bool, default=None)
-@click.option('--virtual_transition_train_policy_bc', type=bool, default=None)
-@click.option('--virtual_transition_use_cycle_weight', type=bool, default=None)
-@click.option('--virtual_transition_cycle_weight_temperature', type=float, default=None)
-@click.option('--virtual_transition_log_nearest_distance', type=bool, default=None)
-@click.option('--virtual_transition_use_recon_weight', type=bool, default=None)
-@click.option('--virtual_transition_recon_weight_threshold', type=float, default=None)
-@click.option('--virtual_transition_recon_weight_temperature', type=float, default=None)
-@click.option('--virtual_transition_recon_weight_ema_alpha', type=float, default=None)
-@click.option('--virtual_transition_recon_weight_min', type=float, default=None)
-@click.option('--virtual_transition_recon_weight_mode', type=click.Choice(['hinge_exp', 'sigmoid']), default=None)
 @click.option('--virtual_task_generation_mode', type=click.Choice(['local', 'global', 'gaussian']), default=None)
 def main(
     config,
@@ -264,29 +249,13 @@ def main(
     path_to_weights,
     virtual_neighbor_candidates,
     virtual_interpolation_lambda_max,
-    consistency_use_policy_relabel_data,
-    virtual_transition_use_policy_actions,
     virtual_transition_loss_weight,
-    virtual_transition_weight_schedule,
     virtual_transition_weight_decay_start_itr,
     virtual_transition_weight_decay_end_itr,
-    virtual_transition_final_loss_weight,
-    virtual_transition_train_policy,
-    virtual_transition_train_policy_q,
-    virtual_transition_train_policy_bc,
-    virtual_transition_use_cycle_weight,
-    virtual_transition_cycle_weight_temperature,
-    virtual_transition_log_nearest_distance,
-    virtual_transition_use_recon_weight,
-    virtual_transition_recon_weight_threshold,
-    virtual_transition_recon_weight_temperature,
-    virtual_transition_recon_weight_ema_alpha,
-    virtual_transition_recon_weight_min,
-    virtual_transition_recon_weight_mode,
     virtual_task_generation_mode,
 ):
 
-    variant = default_config
+    variant = copy.deepcopy(default_config)
     if config:
         with open(os.path.join(config)) as f:
             exp_params = json.load(f)
@@ -303,46 +272,12 @@ def main(
         variant['algo_params']['M'] = virtual_neighbor_candidates
     if virtual_interpolation_lambda_max is not None:
         variant['algo_params']['virtual_interpolation_lambda_max'] = virtual_interpolation_lambda_max
-    if consistency_use_policy_relabel_data is not None:
-        variant['algo_params']['consistency_use_policy_relabel_data'] = consistency_use_policy_relabel_data
-    if virtual_transition_use_policy_actions is not None:
-        variant['algo_params']['virtual_transition_use_policy_actions'] = virtual_transition_use_policy_actions
     if virtual_transition_loss_weight is not None:
         variant['algo_params']['virtual_transition_loss_weight'] = virtual_transition_loss_weight
-    if virtual_transition_weight_schedule is not None:
-        variant['algo_params']['virtual_transition_weight_schedule'] = virtual_transition_weight_schedule
     if virtual_transition_weight_decay_start_itr is not None:
         variant['algo_params']['virtual_transition_weight_decay_start_itr'] = virtual_transition_weight_decay_start_itr
     if virtual_transition_weight_decay_end_itr is not None:
         variant['algo_params']['virtual_transition_weight_decay_end_itr'] = virtual_transition_weight_decay_end_itr
-    if virtual_transition_final_loss_weight is not None:
-        variant['algo_params']['virtual_transition_final_loss_weight'] = virtual_transition_final_loss_weight
-    if virtual_transition_train_policy is not None:
-        variant['algo_params']['virtual_transition_train_policy'] = virtual_transition_train_policy
-        variant['algo_params']['virtual_transition_train_policy_q'] = virtual_transition_train_policy
-        variant['algo_params']['virtual_transition_train_policy_bc'] = virtual_transition_train_policy
-    if virtual_transition_train_policy_q is not None:
-        variant['algo_params']['virtual_transition_train_policy_q'] = virtual_transition_train_policy_q
-    if virtual_transition_train_policy_bc is not None:
-        variant['algo_params']['virtual_transition_train_policy_bc'] = virtual_transition_train_policy_bc
-    if virtual_transition_use_cycle_weight is not None:
-        variant['algo_params']['virtual_transition_use_cycle_weight'] = virtual_transition_use_cycle_weight
-    if virtual_transition_cycle_weight_temperature is not None:
-        variant['algo_params']['virtual_transition_cycle_weight_temperature'] = virtual_transition_cycle_weight_temperature
-    if virtual_transition_log_nearest_distance is not None:
-        variant['algo_params']['virtual_transition_log_nearest_distance'] = virtual_transition_log_nearest_distance
-    if virtual_transition_use_recon_weight is not None:
-        variant['algo_params']['virtual_transition_use_recon_weight'] = virtual_transition_use_recon_weight
-    if virtual_transition_recon_weight_threshold is not None:
-        variant['algo_params']['virtual_transition_recon_weight_threshold'] = virtual_transition_recon_weight_threshold
-    if virtual_transition_recon_weight_temperature is not None:
-        variant['algo_params']['virtual_transition_recon_weight_temperature'] = virtual_transition_recon_weight_temperature
-    if virtual_transition_recon_weight_ema_alpha is not None:
-        variant['algo_params']['virtual_transition_recon_weight_ema_alpha'] = virtual_transition_recon_weight_ema_alpha
-    if virtual_transition_recon_weight_min is not None:
-        variant['algo_params']['virtual_transition_recon_weight_min'] = virtual_transition_recon_weight_min
-    if virtual_transition_recon_weight_mode is not None:
-        variant['algo_params']['virtual_transition_recon_weight_mode'] = virtual_transition_recon_weight_mode
     if virtual_task_generation_mode is not None:
         variant['algo_params']['virtual_task_generation_mode'] = virtual_task_generation_mode
 

@@ -91,44 +91,63 @@ Data will be saved in `self.work_dir/gentle_data/$env_name/$goal_idx{i}`
 
 ## Training GENTLE 
 
-The configration files to run GENTLE is in `./configs`. For example, to train GENTLE on Ant-Dir, first you need to pretrain the dynamics model:
+Each environment has two standalone configurations. Use `configs/<env>.json`
+for Global mixing and `configs/<env>-local.json` for Local interpolation.
+Both inherit `configs/default.py`. Keep `algo_params.data_dir` identical in
+each pair. Pretrain once per environment and seed, then run both experiments
+with the same pretrained models.
+
 ```bash
-python pretrain_dynamics.py ./configs/ant-dir.json 
-```
-Then run:
-```bash
+python pretrain_dynamics.py ./configs/ant-dir.json
+python pretrain_encoder_decoder.py ./configs/ant-dir.json
 python train_gentle.py ./configs/ant-dir.json
+python train_gentle.py ./configs/ant-dir-local.json
 ```
 
-Logs will be written to `./logs/ant-dir/gentle/`
+Training logs are written under `./logs/ant-dir/gentle/`. The decoder is frozen
+during GENTLE training. Check that the pretrained weights load for each seed.
+Each run records `algo_params.virtual_task_generation_mode` in `variant.json`.
 
-Virtual transition training uses the following settings in `configs/default.py`
-and all environment JSON configs:
+Global uses `M=2` draws from all training tasks with replacement and
+`beta=1.0` for nonnegative Dirichlet weights. Local uses `M` nearest neighbors
+and samples the interpolation fraction uniformly from zero to
+`virtual_interpolation_lambda_max`. These are starting values for comparison.
+The virtual task count, training schedule and other settings match within each pair.
 
-```json
-{
-    "virtual_transition_weight_schedule": "linear_decay",
-    "virtual_transition_train_policy_q": true,
-    "virtual_transition_train_policy_bc": true,
-    "virtual_transition_use_recon_weight": false,
-    "virtual_transition_use_cycle_weight": false,
-    "virtual_transition_log_nearest_distance": false
-}
-```
+| Environment | Local M | Local maximum fraction |
+| --- | ---: | ---: |
+| ant-dir | 2 | 0.20 |
+| cheetah-dir | 1 | 0.15 |
+| cheetah-vel | 2 | 0.20 |
+| hopper-rand-params | 1 | 0.10 |
+| point-robot | 1 | 0.20 |
+| walker-rand-params | 1 | 0.10 |
 
-Virtual transitions participate in the critic loss and both actor terms (Q and
-BC), with the same scheduled sample weight. The weight stays at
-`virtual_transition_loss_weight` through `virtual_transition_weight_decay_start_itr`,
-then decreases linearly to `virtual_transition_final_loss_weight` at
-`virtual_transition_weight_decay_end_itr`. All supplied JSON configs end at zero,
-so virtual transitions stop contributing to these losses after decay completes.
-Reconstruction loss still trains the encoder/decoder; it does not adjust virtual
-transition weights. Cycle weighting and nearest-real-z distance logging are disabled.
+For consistency training, sample offline states for real and virtual tasks,
+compute `a = policy(s, z)`, then `y = decoder(s, a, z)`. Train the encoder with
+the mean squared error between `z_hat = encoder(s, a, y)` and the detached
+task embedding `z`.
 
-Use `configs/<env>.json` or `configs/<env>-vt-decay.json` for training. The legacy
-`*-vt-decay-cycle-critic.json` filenames are retained for existing commands, but
-now also use decay weighting and include virtual transitions in both actor terms.
-Command-line options in `train_gentle.py` can override these config settings.
+For virtual replay, take the virtual rows of `z_hat` and independently sample
+offline transitions. Decode rewards using `decoder(s, a, z_hat)` with the
+offline actions. Hopper and Walker also use the decoded next state. The other
+environments keep the offline next state. All keep the offline terminal flag
+and store `z_hat` as the task label.
+
+Both critics and both actor terms (Q and BC) share the same weighted batch.
+The deterministic actor and target networks update every `policy_freq` critic
+steps. Real samples have unit weight. Virtual sample weights decay linearly
+from the initial value at the start iteration to zero at the end iteration.
+Consistency training continues after virtual replay stops.
+
+| Environment | Initial weight | Start iteration | End iteration |
+| --- | ---: | ---: | ---: |
+| ant-dir | 1.0 | 150 | 300 |
+| cheetah-dir | 0.8 | 100 | 250 |
+| cheetah-vel | 1.0 | 100 | 250 |
+| hopper-rand-params | 0.3 | 50 | 200 |
+| point-robot | 1.0 | 50 | 200 |
+| walker-rand-params | 0.4 | 50 | 200 |
 
 visualize
 ```
