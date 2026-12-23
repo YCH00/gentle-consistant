@@ -16,6 +16,7 @@
         "virtual_task_generation_mode": "global",
         "M": 2,
         "beta": 1.0,
+        "virtual_transition_batch_size": 256,
         "virtual_transition_loss_weight": 0.8,
         "virtual_transition_weight_decay_start_itr": 100,
         "virtual_transition_weight_decay_end_itr": 250

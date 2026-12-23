@@ -135,19 +135,26 @@ environments keep the offline next state. All keep the offline terminal flag
 and store `z_hat` as the task label.
 
 Both critics and both actor terms (Q and BC) share the same weighted batch.
-The deterministic actor and target networks update every `policy_freq` critic
-steps. Real samples have unit weight. Virtual sample weights decay linearly
+As in GENTLE, actor training uses reparameterized actions. The target policy
+uses deterministic actions before adding clipped noise. Actor and target
+updates start at step zero and repeat every `policy_freq` critic steps.
+Real samples have unit weight. Virtual sample weights decay linearly
 from the initial value at the start iteration to zero at the end iteration.
 Consistency training continues after virtual replay stops.
 
-| Environment | Initial weight | Start iteration | End iteration |
-| --- | ---: | ---: | ---: |
-| ant-dir | 1.0 | 150 | 300 |
-| cheetah-dir | 0.8 | 100 | 250 |
-| cheetah-vel | 1.0 | 100 | 250 |
-| hopper-rand-params | 0.3 | 50 | 200 |
-| point-robot | 1.0 | 50 | 200 |
-| walker-rand-params | 0.4 | 50 | 200 |
+The logged `virtual_transition_weight_fraction` is `w * V / (R + w * V)`,
+where R and V are the actual real and virtual batch counts and w is the
+current virtual sample weight. Hopper and Walker start with a smaller share
+because their decoder also predicts the next observation.
+
+| Environment | Real | Virtual | Initial weight | Initial share | Start iteration | End iteration |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ant-dir | 5120 | 512 | 1.0 | 9.09% | 150 | 300 |
+| cheetah-dir | 2048 | 256 | 0.8 | 9.09% | 100 | 250 |
+| cheetah-vel | 5120 | 512 | 1.0 | 9.09% | 100 | 250 |
+| hopper-rand-params | 5120 | 512 | 0.5 | 4.76% | 50 | 200 |
+| point-robot | 5120 | 512 | 1.0 | 9.09% | 50 | 200 |
+| walker-rand-params | 5120 | 512 | 0.5 | 4.76% | 50 | 200 |
 
 visualize
 ```

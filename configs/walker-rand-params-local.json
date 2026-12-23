@@ -16,9 +16,8 @@
         "virtual_task_generation_mode": "local",
         "M": 1,
         "virtual_interpolation_lambda_max": 0.1,
-        "virtual_transition_batch_size": 128,
         "virtual_transition_buffer_size": 20000,
-        "virtual_transition_loss_weight": 0.4,
+        "virtual_transition_loss_weight": 0.5,
         "virtual_transition_weight_decay_start_itr": 50,
         "virtual_transition_weight_decay_end_itr": 200
     }

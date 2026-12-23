@@ -94,15 +94,22 @@ class TrainingTest(unittest.TestCase):
         q2_values = []
         algo.qf2.register_forward_hook(lambda _, inputs, output: q2_values.append(output.detach()))
         before = algo.agent.policy.last_fc.weight.detach().clone()
+        target_before = algo.agent.target_policy.last_fc.weight.detach().clone()
+        algo.agent.policy.last_fc_log_std.bias.data.fill_(-1.)
+        policy_actions = []
+        algo.agent.policy.register_forward_hook(
+            lambda _, inputs, output: policy_actions.append(output[0].detach()))
         algo.itr = start
         algo._take_step(indices, context)
-        torch.testing.assert_close(before, algo.agent.policy.last_fc.weight)
+        self.assertFalse(torch.equal(before, algo.agent.policy.last_fc.weight))
+        self.assertGreater(algo.agent.policy.last_fc_log_std.bias.grad.abs().sum().item(), 0)
+        torch.testing.assert_close(policy_actions[0], decoded[1][0][1].flatten(0, 1))
+        torch.testing.assert_close(policy_actions[1], actor_inputs[-1][0])
+        torch.testing.assert_close(algo.agent.target_policy.last_fc.weight,
+                                   target_before.lerp(algo.agent.policy.last_fc.weight, algo.soft_target_tau))
         losses = algo.loss
         self.assertEqual(losses['virtual_transition_loss_weight_current'], algo.virtual_transition_loss_weight)
         _, ((s, a, z), y), ((vs, va, vz), vy) = decoded
-        with torch.no_grad():
-            pi = algo.agent.policy(len(s), 4, torch.cat([s, z], -1).flatten(0, 1), deterministic=True)[0]
-            torch.testing.assert_close(a, pi.reshape_as(a))
         torch.testing.assert_close(encoded[-1][0], torch.cat([s, a, y], -1))
         z_hat = encoded[-1][1].mean(dim=1)[len(indices):]
         torch.testing.assert_close(vz, z_hat[:, None].expand(-1, 4, -1))
@@ -115,11 +122,18 @@ class TrainingTest(unittest.TestCase):
         next_obs = vy[..., 1:] if predict else vs + 10
         np.testing.assert_allclose(replay._next_obs[:count], next_obs.flatten(0, 1).numpy())
 
-        algo.itr = (start + end) // 2
+        before = algo.agent.policy.last_fc.weight.detach().clone()
+        target_before = algo.agent.target_policy.last_fc.weight.detach().clone()
         algo._num_steps = 1
+        algo._take_step(indices, context)
+        self.assertTrue(torch.equal(before, algo.agent.policy.last_fc.weight))
+        self.assertTrue(torch.equal(target_before, algo.agent.target_policy.last_fc.weight))
+        algo.itr = (start + end) // 2
+        algo._num_steps = 2
         algo._take_step(indices, context)
         self.assertFalse(torch.equal(before, algo.agent.policy.last_fc.weight))
         w = algo.virtual_transition_loss_weight / 2
+        self.assertAlmostEqual(losses['virtual_transition_weight_fraction'], 5 * w / (8 + 5 * w))
         self.assertAlmostEqual(losses['virtual_transition_loss_weight_current'], w)
         for key in ('batch_size', 'policy_q_batch_size', 'policy_bc_batch_size'):
             self.assertEqual(losses['virtual_transition_' + key], 5)
@@ -140,4 +154,5 @@ class TrainingTest(unittest.TestCase):
         self.assertEqual(losses['virtual_transition_loss_weight_current'], 0)
         self.assertEqual(losses['num_virtual_transitions_added'], 0)
         self.assertEqual(losses['virtual_transition_batch_size'], 0)
+        self.assertEqual(losses['virtual_transition_weight_fraction'], 0)
         self.assertEqual(losses['qf_loss'], losses['real_qf_loss'])

@@ -140,7 +140,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
             )
         self.consistency_loss_weight        = kwargs.get('consistency_loss_weight', 1.0)
         self.virtual_transition_buffer_size = int(kwargs.get('virtual_transition_buffer_size', 50000))
-        self.virtual_transition_batch_size  = int(kwargs.get('virtual_transition_batch_size', 256))
+        self.virtual_transition_batch_size  = int(kwargs.get('virtual_transition_batch_size', 512))
         self.virtual_transition_loss_weight = float(kwargs.get('virtual_transition_loss_weight', 1.0))
         self.virtual_transition_weight_decay_start_itr = int(kwargs['virtual_transition_weight_decay_start_itr'])
         self.virtual_transition_weight_decay_end_itr = int(kwargs['virtual_transition_weight_decay_end_itr'])
@@ -585,6 +585,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
         reward_in_context = context[:, :, obs_dim + action_dim].cpu().numpy()
         self.loss["non_sparse_ratio"] = len(reward_in_context[np.nonzero(reward_in_context)]) / np.size(reward_in_context)
 
+        obs, actions, rewards, next_obs, terms = self.sample_sac(indices)
         self.agent.infer_posterior(context, task_indices=indices)
         c_b = context.size(1)
         r_next_s = context[...,obs_dim+action_dim:]
@@ -614,7 +615,6 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.context_optimizer.step()
         
         # TD3+BC uses one batch and one set of sample weights for all three terms.
-        obs, actions, rewards, next_obs, terms = self.sample_sac(indices)
         real_sac_batch_size = obs.size(0) * obs.size(1)
         task_z = self.agent.z.detach().repeat_interleave(obs.size(1), dim=0)
         batch = [x.flatten(0, 1) for x in (obs, actions, rewards, next_obs, terms)] + [task_z]
@@ -631,6 +631,14 @@ class GENTLE(OfflineMetaRLAlgorithm):
         critic_obs, critic_actions, critic_rewards, critic_next_obs, critic_terms, critic_task_z = batch
         critic_batch_size = critic_obs.size(0)
         critic_weight_sum = critic_weights.sum().clamp(min=1e-6)
+
+        # Match GENTLE's reparameterized actor and zero-based update schedule.
+        update_actor = self._num_steps % self.policy_freq == 0
+        with torch.set_grad_enabled(update_actor):
+            policy_inputs = torch.cat([critic_obs, critic_task_z], dim=-1)
+            new_actions, policy_mean = self.agent.policy(
+                1, critic_batch_size, policy_inputs, reparameterize=True, return_log_prob=True
+            )[:2]
 
         q1_pred = self.qf1(1, critic_batch_size, critic_obs, critic_actions, critic_task_z.detach())
         q2_pred = self.qf2(1, critic_batch_size, critic_obs, critic_actions, critic_task_z.detach())
@@ -671,6 +679,8 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.loss["real_qf_loss"] = real_qf_loss.item()
         self.loss["virtual_qf_loss"] = virtual_qf_loss.item()
         self.loss["virtual_transition_batch_size"] = virtual_batch_size
+        virtual_mass = virtual_batch_size * virtual_weight
+        self.loss["virtual_transition_weight_fraction"] = virtual_mass / (real_sac_batch_size + virtual_mass)
         self.loss["q_target"] = torch.mean(target_q).item()
         self.loss["q1_pred"] = torch.mean(q1_pred).item()
         self.loss["q2_pred"] = torch.mean(q2_pred).item()
@@ -678,12 +688,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.qf2_optimizer.step()
         self._set_requires_grad(self.qf1, False)
         self._set_requires_grad(self.qf2, False)
-        update_actor = (self._num_steps + 1) % self.policy_freq == 0
         with torch.set_grad_enabled(update_actor):
-            policy_inputs = torch.cat([critic_obs, critic_task_z], dim=-1)
-            new_actions, policy_mean = self.agent.policy(
-                1, critic_batch_size, policy_inputs, deterministic=True
-            )[:2]
             q = self._min_q(1, critic_batch_size, critic_obs, new_actions, critic_task_z)
             weighted_abs_q = (q.detach().abs() * critic_weights).sum() / critic_weight_sum
             lmbda = self.bc_weight / weighted_abs_q.clamp(min=1e-6)
@@ -735,6 +740,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
                 bc_loss
             ))
             self.eval_statistics['QF Loss'] = np.mean(ptu.get_numpy(qf_loss))
+            self.eval_statistics['virtual_transition_weight_fraction'] = self.loss['virtual_transition_weight_fraction']
             self.eval_statistics['Virtual Transition QF Loss'] = np.mean(ptu.get_numpy(
                 virtual_qf_loss
             ))
