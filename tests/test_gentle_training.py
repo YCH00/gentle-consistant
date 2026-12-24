@@ -11,6 +11,7 @@ import torch
 from configs.default import default_config
 from rlkit.torch import pytorch_util as ptu
 from rlkit.torch.algo.gentle import GENTLE
+from rlkit.torch.algo.schedules import training_decays
 from rlkit.torch.autoencoder import MlpDecoder, MlpEncoder
 from rlkit.torch.networks import FlattenMlp
 from rlkit.torch.sac.agent import Agent
@@ -43,6 +44,70 @@ def make_algorithm(config):
 
 
 class TrainingTest(unittest.TestCase):
+    def test_tuned_hermite(self):
+        ptu.set_gpu_mode(False)
+        configs = Path(__file__).resolve().parents[1] / 'configs'
+        for env, limit, final_bc, final_lr in [
+            ('hopper-rand-params', 0.20, 1.0, 3e-4),
+            ('walker-rand-params', 0.25, 2.5, 5e-5),
+            ('cheetah-vel', 0.20, 1.5, 3e-4),
+        ]:
+            with self.subTest(env=env):
+                torch.manual_seed(42)
+                np.random.seed(42)
+                config = json.loads((configs / 'hermite_tuned' / (env + '-hermite.json')).read_text())
+                algo = make_algorithm(config)
+                self.assertEqual(algo.hermite_options['lambda_max'], limit)
+                context = algo.sample_context([0, 1], b_size=4)
+                q_values = []
+                for critic in (algo.qf1, algo.qf2):
+                    critic.register_forward_hook(lambda _, inputs, out: q_values.append(out.detach()))
+                for epoch in [0, 250, 325, 400, 499]:
+                    with patch('rlkit.core.logger.push_prefix'):
+                        algo._start_epoch(epoch)
+                    algo.itr = epoch
+                    algo.eval_statistics = None
+                    algo._take_step([0, 1], context)
+                    stats = algo.eval_statistics
+                    alpha = 2.5 + (final_bc - 2.5) * np.clip((epoch - 250) / 150, 0., 1.)
+                    fraction = (1 - np.cos(np.pi * max(0, epoch - 250) / 249)) / 2
+                    lr = 3e-4 + (final_lr - 3e-4) * fraction
+                    self.assertAlmostEqual(stats['bc_weight_current'], alpha)
+                    self.assertAlmostEqual(stats['policy_lr_current'], lr, places=12)
+                    self.assertEqual(stats['qf_lr_current'], 3e-4)
+                    self.assertEqual(stats['context_lr_current'], 3e-4)
+                    if epoch >= 250:  # No virtual replay weights in the policy objective.
+                        q = torch.minimum(*q_values[-2:])
+                        expected = -alpha * q.mean() / q.abs().mean().clamp_min(1e-6)
+                        self.assertAlmostEqual(algo.loss['policy_loss'], expected.item(), places=5)
+
+    def test_independent_lr_decays(self):
+        ptu.set_gpu_mode(False)
+        config = dict(n_train_tasks=4, algo_params=dict(data_dir='synthetic',
+            qf_lr_decay_enabled=True, context_lr_decay_enabled=True,
+            qf_lr_decay_start_itr=10, qf_lr_decay_end_itr=30,
+            context_lr_decay_start_itr=20, context_lr_decay_end_itr=40))
+        algo = make_algorithm(config)
+        for epoch, qf_lr, context_lr in [(10, 3e-4, 3e-4), (20, 2e-4, 3e-4),
+                                         (30, 1e-4, 1.65e-4), (45, 1e-4, 3e-5)]:
+            with patch('rlkit.core.logger.push_prefix'):
+                algo._start_epoch(epoch)
+            for critic in (algo.qf1_optimizer, algo.qf2_optimizer):
+                self.assertAlmostEqual(critic.param_groups[0]['lr'], qf_lr, places=12)
+            self.assertAlmostEqual(algo.context_optimizer.param_groups[0]['lr'], context_lr, places=12)
+            self.assertEqual(algo.policy_optimizer.param_groups[0]['lr'], 3e-4)
+            self.assertEqual(algo.bc_weight, 2.5)
+
+    def test_decay_options(self):
+        self.assertEqual(training_decays({}), {})
+        self.assertEqual(training_decays(default_config['algo_params']), {})
+        params = dict(default_config['algo_params'], bc_weight_decay_enabled=True)
+        for bad in [dict(bc_weight_decay_start_itr=400), dict(bc_weight_decay_end_itr=300.5),
+                    dict(bc_weight_final=-1), dict(bc_weight_final=3), dict(bc_weight_final=float('nan')),
+                    dict(bc_weight_decay_enabled='false')]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'bc_weight'):
+                training_decays({**params, **bad})
+
     def test_training(self):
         ptu.set_gpu_mode(False)
         configs = Path(__file__).resolve().parents[1] / 'configs'

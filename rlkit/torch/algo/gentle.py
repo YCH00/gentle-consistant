@@ -14,6 +14,7 @@ from rlkit.core.eval_util import create_stats_ordered_dict
 from rlkit.core.rl_algorithm import OfflineMetaRLAlgorithm
 from rlkit.data_management.env_replay_buffer import MultiTaskContextBuffer
 from rlkit.torch.algo.hermite import hermite_options, sample_hermite_embeddings
+from rlkit.torch.algo.schedules import training_decays
 
 VIRTUAL_TASK_MODES = ('local', 'global', 'gaussian', 'hermite')
 
@@ -119,6 +120,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
         self.noise_clip                     = kwargs['noise_clip']
         self.policy_freq                    = kwargs['policy_freq']
         self.bc_weight                      = kwargs['bc_weight']
+        self._decays                        = training_decays(kwargs)
         self.recon_loss_weight              = kwargs['recon_loss_weight']
         self.relabel_data_ratio             = kwargs['relabel_data_ratio']
         self.relabel_buffer_size            = kwargs['relabel_buffer_size']
@@ -525,6 +527,24 @@ class GENTLE(OfflineMetaRLAlgorithm):
 
 
     ##### Training #####
+    def _start_epoch(self, epoch):
+        super()._start_epoch(epoch)
+        if not self._decays:
+            return
+        # Update the existing optimizers in place to retain Adam's moments.
+        optimizers = {
+            'policy_lr': (self.policy_optimizer,),
+            'qf_lr': (self.qf1_optimizer, self.qf2_optimizer),
+            'context_lr': (self.context_optimizer,),
+        }
+        for name, decay in self._decays.items():
+            value = decay(epoch)
+            setattr(self, name, value)
+            if name != 'bc_weight':
+                for optimizer in optimizers[name]:
+                    for group in optimizer.param_groups:
+                        group['lr'] = value
+
     def _do_training(self, indices):
         mb_size = self.embedding_mini_batch_size # NOTE: not meta batch!
         num_updates = self.embedding_batch_size // mb_size
@@ -756,6 +776,11 @@ class GENTLE(OfflineMetaRLAlgorithm):
             self.eval_statistics['BC Loss'] = np.mean(ptu.get_numpy(
                 bc_loss
             ))
+            if self._decays:
+                self.eval_statistics['bc_weight_current'] = self.bc_weight
+                self.eval_statistics['policy_lr_current'] = self.policy_optimizer.param_groups[0]['lr']
+                self.eval_statistics['qf_lr_current'] = self.qf1_optimizer.param_groups[0]['lr']
+                self.eval_statistics['context_lr_current'] = self.context_optimizer.param_groups[0]['lr']
             self.eval_statistics['QF Loss'] = np.mean(ptu.get_numpy(qf_loss))
             self.eval_statistics['virtual_transition_weight_fraction'] = self.loss['virtual_transition_weight_fraction']
             self.eval_statistics['Virtual Transition QF Loss'] = np.mean(ptu.get_numpy(

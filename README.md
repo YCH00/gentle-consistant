@@ -158,6 +158,40 @@ interpolation. If no distinct feedback pairs exist, this round skips virtual
 tasks. Hermite checkpoint export needs the encoder and decoder from the same
 iteration.
 
+### Optional late-training schedules
+
+The [tuned Hermite presets](configs/hermite_tuned) keep the original global
+state sampling and virtual replay schedule. The original presets still use
+constant learning rates and TD3+BC coefficients.
+
+| Preset | Linear TD3+BC alpha | Cosine policy LR | Hermite t upper bound |
+| --- | --- | --- | --- |
+| Hopper | 2.5 to 1.0 over epochs 250–400 | Fixed | 0.20 |
+| Walker | Fixed | 0.0003 to 0.00005 over epochs 250–499 | 0.25 |
+| Cheetah-Vel | 2.5 to 1.5 over epochs 250–400 | Fixed | 0.20 |
+
+Run one preset from the project root with the same pretrained weights as the baseline.
+
+```bash
+python train_gentle.py configs/hermite_tuned/hopper-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+python train_gentle.py configs/hermite_tuned/walker-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+python train_gentle.py configs/hermite_tuned/cheetah-vel-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+```
+
+For a schedule-only comparison on Hopper or Walker, append
+`--virtual_interpolation_lambda_max 0.1` and use a separate experiment name.
+For a range-only comparison, use the original Hermite config and override the
+upper bound on the command line.
+
+Under `algo_params`, each of `bc_weight`, `policy_lr`, `qf_lr` (both critics)
+and `context_lr` (encoder) has independent `_decay_enabled`, `_decay_start_itr`,
+`_decay_end_itr` and `_final` settings. All switches default to false.
+The initial value is held through the zero-based start epoch. The final value
+applies from the end epoch onward. Adjust these epochs if changing the run length.
+Lowering `bc_weight` reduces the normalized Q term relative to the BC error.
+With any schedule enabled, `progress.csv` and TensorBoard report all four
+values with the `_current` suffix.
+
 ### Consistency and replay
 
 For consistency training, sample offline states for real and virtual tasks,
