@@ -44,6 +44,86 @@ def make_algorithm(config):
 
 
 class TrainingTest(unittest.TestCase):
+    def test_experiment_presets(self):
+        ptu.set_gpu_mode(False)
+        root = Path(__file__).resolve().parents[1] / 'configs'
+        dynamics = {'hopper-rand-params', 'walker-rand-params'}
+        for group in ['43_hermite_replay_tuned', '44_hermite_range',
+                      '45_hermite_balanced_consistency', '45b_hermite_count_control']:
+            presets = sorted((root / group).glob('*.json'))
+            self.assertEqual(len(presets), 2 if group.startswith('45b') else 6)
+            for path in presets:
+                with self.subTest(config=path.name, group=group):
+                    config = json.loads(path.read_text())
+                    expected = json.loads((root / '40_hermite' / path.name).read_text())
+                    expected['exp_name'] = group
+                    env = expected['env_name']
+                    args = expected['algo_params']
+                    if group.startswith('43'):
+                        if env in dynamics or env == 'point-robot':
+                            args['virtual_transition_loss_weight'] = .25
+                        elif env == 'cheetah-vel':
+                            args['virtual_transition_loss_weight'] = .5
+                    elif group.startswith('44'):
+                        if env != 'cheetah-dir':
+                            args['virtual_interpolation_lambda_max'] *= 2
+                    else:
+                        ratio = 1/3 if env == 'cheetah-dir' else .5
+                        if group.startswith('45b'):
+                            self.assertIn(env, dynamics)
+                            ratio = 2/7
+                        args.update(consistency_loss_mode='balanced', virtual_consistency_ratio=ratio)
+                        if env in dynamics:
+                            args.update(n_vt=10, virtual_replay_task_limit=4)
+                    self.assertEqual(config, expected)
+                    torch.manual_seed(42)
+                    np.random.seed(42)
+                    algo = make_algorithm(config)
+                    algo.itr = 0
+                    indices = [i % len(algo.train_tasks) for i in range(algo.meta_batch)]
+                    algo._take_step(indices, algo.sample_context(indices, b_size=4))
+                    stats = algo.eval_statistics
+                    count = args['n_vt']
+                    self.assertEqual(stats['num_virtual_tasks'], count)
+                    self.assertEqual(stats['num_virtual_transitions_added'],
+                                     4 * (4 if env in dynamics else count))
+                    share = args.get('virtual_consistency_ratio', count / (count + len(indices)))
+                    self.assertAlmostEqual(stats['virtual_consistency_ratio'], share)
+                    self.assertAlmostEqual(stats['Consistency Loss'],
+                                           (1-share) * stats['real_consistency_loss']
+                                           + share * stats['virtual_consistency_loss'], places=6)
+                    self.assertTrue(np.isfinite(stats['hermite_edge_distance']))
+
+    def test_consistency_reductions_and_gradients(self):
+        ptu.set_gpu_mode(False)
+        algo = make_algorithm(dict(n_train_tasks=2, algo_params=dict(data_dir='synthetic')))
+        algo.agent.z_means = torch.zeros(2, 1)
+        for mode, ratio, present in [('joint', .5, True), ('balanced', .25, True),
+                                     ('balanced', 0., True), ('balanced', 1., True),
+                                     ('balanced', 1., False)]:
+            with self.subTest(mode=mode, ratio=ratio, virtual=present):
+                algo.consistency_loss_mode = mode
+                algo.virtual_consistency_ratio = ratio
+                pred = torch.tensor([[1.], [3.], [5.]])[:3 if present else 2].requires_grad_()
+                virtual = torch.zeros(1, 1) if present else None
+                with patch.object(algo, '_build_consistency_context'), \
+                        patch.object(algo, '_get_context_embedding', return_value=pred):
+                    loss, replay_z = algo._compute_consistency_loss([0, 1], virtual, 4)
+                self.assertFalse(replay_z.requires_grad)
+                self.assertEqual(len(replay_z), int(present))
+                share = (1/3 if mode == 'joint' else ratio) if present else 0.
+                self.assertAlmostEqual(loss.item(), 5*(1-share) + 25*share, places=5)
+                loss.backward()
+                expected = [1-share, 3*(1-share), 10*share][:len(pred)]
+                torch.testing.assert_close(pred.grad[:, 0], torch.tensor(expected))
+
+    def test_consistency_options(self):
+        for key, value in [('consistency_loss_mode', 'unknown'), ('virtual_consistency_ratio', -1),
+                           ('virtual_consistency_ratio', float('nan')), ('virtual_consistency_ratio', 1.1),
+                           ('virtual_replay_task_limit', 0), ('virtual_replay_task_limit', 1.5)]:
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                make_algorithm(dict(n_train_tasks=2, algo_params={'data_dir': 'synthetic', key: value}))
+
     def test_tuned_hermite(self):
         ptu.set_gpu_mode(False)
         configs = Path(__file__).resolve().parents[1] / 'configs'
@@ -55,7 +135,7 @@ class TrainingTest(unittest.TestCase):
             with self.subTest(env=env):
                 torch.manual_seed(42)
                 np.random.seed(42)
-                config = json.loads((configs / 'hermite_tuned' / (env + '-hermite.json')).read_text())
+                config = json.loads((configs / '41_hermite_tuned' / (env + '-hermite.json')).read_text())
                 algo = make_algorithm(config)
                 self.assertEqual(algo.hermite_options['lambda_max'], limit)
                 context = algo.sample_context([0, 1], b_size=4)
@@ -121,7 +201,7 @@ class TrainingTest(unittest.TestCase):
                 with self.subTest(env=name, mode=mode):
                     torch.manual_seed(42)
                     np.random.seed(42)
-                    folder = configs / 'hermite' if mode == 'hermite' else configs
+                    folder = configs / '40_hermite' if mode == 'hermite' else configs
                     config = json.loads((folder / (name + suffix + '.json')).read_text())
                     self.assertEqual(config['env_name'], name)
                     args = config['algo_params'].copy()

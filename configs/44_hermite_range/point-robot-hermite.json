@@ -1,0 +1,32 @@
+{
+    "exp_name": "44_hermite_range",
+    "env_name": "point-robot",
+    "n_train_tasks": 10,
+    "n_eval_tasks": 10,
+    "env_params": {
+        "n_tasks": 20,
+        "max_episode_steps": 20
+    },
+    "net_size": 64,
+    "algo_params": {
+        "num_initial_steps": 200,
+        "num_extra_rl_steps_posterior": 400,
+        "discount": 0.9,
+        "n_trj": 100,
+        "train_epoch": 100000.0,
+        "eval_epoch": 100000.0,
+        "max_path_length": 20,
+        "data_dir": "/root/tievnas2/YinCH/GENTLE-consistant/data/point-robot",
+        "online_sample_num": 20,
+        "n_vt": 20,
+        "consistency_loss_weight": 0.75,
+        "virtual_task_generation_mode": "hermite",
+        "M": 1,
+        "virtual_interpolation_lambda_max": 0.4,
+        "virtual_transition_loss_weight": 1.0,
+        "virtual_transition_weight_decay_start_itr": 50,
+        "virtual_transition_weight_decay_end_itr": 200,
+        "virtual_hermite_probes_per_task": 8,
+        "virtual_hermite_strength": 1.0
+    }
+}

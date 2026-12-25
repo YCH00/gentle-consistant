@@ -4,6 +4,10 @@ import math
 import torch
 
 
+HERMITE_METRICS = ('hermite_fallback_ratio', 'hermite_correction_ratio',
+                   'hermite_effective_ratio', 'hermite_edge_distance')
+
+
 def hermite_options(params):
     """Shared settings for training and offline checkpoint export."""
     probes = params.get('virtual_hermite_probes_per_task', 8)
@@ -47,7 +51,7 @@ def relative_neighborhood_graph(dist):
     return edges.fill_diagonal_(False)
 
 
-def interpolate_edges(z, dist, graph, start, end, t, strength=1.0):
+def interpolate_edges(z, dist, graph, start, end, t, strength=1.0, diagnostics=None):
     """Interpolate directed edges. t is [batch, 1] in the local unit interval."""
     chord = z[end] - z[start]
     linear = z[start] + t * chord
@@ -79,12 +83,24 @@ def interpolate_edges(z, dist, graph, start, end, t, strength=1.0):
     max_deviation = torch.maximum((m0 - chord).norm(dim=1), (m1 - chord).norm(dim=1))
     bounded = max_deviation <= 4 * chord.norm(dim=1)
     valid = unambiguous & bounded & torch.isfinite(curved).all(dim=1)
-    return torch.where(valid[:, None], curved, linear)
+    result = torch.where(valid[:, None], curved, linear)
+    if diagnostics is not None:
+        # A valid two-node edge has zero curvature without triggering a safety fallback.
+        shift = (result - linear).norm(dim=1)
+        relative = shift / chord.norm(dim=1).clamp_min(torch.finfo(z.dtype).tiny)
+        diagnostics['hermite_fallback_ratio'] = (~valid).float()
+        diagnostics['hermite_correction_ratio'] = relative
+        diagnostics['hermite_effective_ratio'] = (relative > 1e-6).float()
+        diagnostics['hermite_edge_distance'] = h.squeeze(1)
+    return result
 
 
 @torch.no_grad()
 def sample_hermite_embeddings(z, context, decoder, obs_dim, action_dim, n_vt,
-                              lambda_max, max_distance, probes_per_task, strength):
+                              lambda_max, max_distance, probes_per_task, strength,
+                              diagnostics=None):
+    if diagnostics is not None:
+        diagnostics.update(dict.fromkeys(HERMITE_METRICS, 0.0))
     if n_vt <= 0 or len(z) < 2:
         return None
     dist = feedback_distances(context, z, decoder, obs_dim, action_dim, probes_per_task)
@@ -97,8 +113,15 @@ def sample_hermite_embeddings(z, context, decoder, obs_dim, action_dim, n_vt,
     choice = torch.randint(len(edges), (count,), device=z.device)
     start, end = edges[choice].unbind(1)
     t = torch.rand(count, 1, device=z.device, dtype=z.dtype) * lambda_max
-    candidates = interpolate_edges(z, dist, graph, start, end, t, strength)
+    per_edge = {} if diagnostics is not None else None
+    candidates = interpolate_edges(z, dist, graph, start, end, t, strength, per_edge)
+    keep = slice(None)
     if max_distance is not None:
         nearest = torch.cdist(candidates, z, compute_mode='donot_use_mm_for_euclid_dist').min(dim=1).values
-        candidates = candidates[nearest <= max_distance][:n_vt]
+        keep = (nearest <= max_distance).nonzero(as_tuple=True)[0][:n_vt]
+        candidates = candidates[keep]
+    if diagnostics is not None and len(candidates):
+        # Only measure tasks actually used for consistency, after radius filtering.
+        means = torch.stack([per_edge[k][keep].mean() for k in HERMITE_METRICS])
+        diagnostics.update(zip(HERMITE_METRICS, means.tolist()))
     return candidates if len(candidates) else None

@@ -93,7 +93,7 @@ Data will be saved in `self.work_dir/gentle_data/$env_name/$goal_idx{i}`
 
 Use `configs/<env>.json`
 for Global mixing and `configs/<env>-local.json` for Local interpolation.
-Hermite configurations live in [configs/hermite](configs/hermite).
+Hermite configurations live in [configs/40_hermite](configs/40_hermite).
 All inherit `configs/default.py`. Keep `algo_params.data_dir` identical across
 methods. Pretrain once per environment and seed, then run the experiments
 with the same pretrained models.
@@ -103,7 +103,7 @@ python pretrain_dynamics.py ./configs/ant-dir.json
 python pretrain_encoder_decoder.py ./configs/ant-dir.json
 python train_gentle.py ./configs/ant-dir.json
 python train_gentle.py ./configs/ant-dir-local.json
-python train_gentle.py ./configs/hermite/ant-dir-hermite.json
+python train_gentle.py ./configs/40_hermite/ant-dir-hermite.json
 ```
 
 Training logs are written under `./logs/ant-dir/gentle/`. The decoder is frozen
@@ -133,7 +133,7 @@ and can switch back with `--virtual_task_generation_mode local`.
 For a single seed, run
 
 ```bash
-python train_gentle.py configs/hermite/ant-dir-hermite.json --seed_list 0 --gpu 0
+python train_gentle.py configs/40_hermite/ant-dir-hermite.json --seed_list 0 --gpu 0
 ```
 
 For each sampling round the frozen decoder evaluates every training task
@@ -158,9 +158,58 @@ interpolation. If no distinct feedback pairs exist, this round skips virtual
 tasks. Hermite checkpoint export needs the encoder and decoder from the same
 iteration.
 
+### Hermite experiments 43–45b
+
+Each preset starts from [40_hermite](configs/40_hermite). Use the same
+pretrained weights, seed and task split for a paired comparison.
+
+| Folder under `configs/` | Changes from group 40 |
+| --- | --- |
+| [43_hermite_replay_tuned](configs/43_hermite_replay_tuned) | Initial virtual replay weight 0.25 for Hopper, Walker and Point-Robot, 0.5 for Cheetah-Vel. Ant-Dir and Cheetah-Dir repeat group 40. |
+| [44_hermite_range](configs/44_hermite_range) | Interpolation limit 0.4 for Ant-Dir, Cheetah-Vel and Point-Robot, 0.2 for Hopper and Walker. Cheetah-Dir repeats group 40. |
+| [45_hermite_balanced_consistency](configs/45_hermite_balanced_consistency) | Virtual consistency share 1/2, except 1/3 for Cheetah-Dir. Hopper and Walker draw 10 virtual tasks and write up to 4 to replay. |
+| [45b_hermite_count_control](configs/45b_hermite_count_control) | Hopper and Walker only. Same as 45 with the original virtual share of 4/14. Compare 40 with 45b for count and 45b with 45 for weighting. |
+
+Run a single seed from the repository root. These presets include their folder
+name as `exp_name`. The CLI option `--exp_name` takes precedence. Use a fresh
+name for a repeat or an override to avoid reusing the same log directory
+(`logs/<env>/gentle/seed<seed>/<exp_name>/`).
+
+```bash
+python train_gentle.py configs/43_hermite_replay_tuned/hopper-rand-params-hermite.json --seed_list 0 --gpu 0
+python train_gentle.py configs/44_hermite_range/cheetah-vel-hermite.json --seed_list 0 --gpu 0
+python train_gentle.py configs/45_hermite_balanced_consistency/walker-rand-params-hermite.json --seed_list 0 --gpu 0
+python train_gentle.py configs/45b_hermite_count_control/walker-rand-params-hermite.json --seed_list 0 --gpu 0
+python train_gentle.py configs/44_hermite_range/cheetah-vel-hermite.json --seed_list 0 --gpu 0 --virtual_hermite_strength 0 --exp_name 44_rng_linear
+```
+
+Under `algo_params`, `consistency_loss_mode=joint` keeps the original MSE over
+all tasks. In `balanced` mode, `virtual_consistency_ratio` sets the virtual share
+of the two separately averaged MSEs. With no virtual tasks, the full real loss
+is used. The outer `consistency_loss_weight` still scales the result.
+`virtual_replay_task_limit` defaults to null (all sampled tasks). A positive
+limit takes the first tasks in random draw order for buffer insertion only.
+It leaves the RL minibatch size and weight schedule unchanged.
+
+Like the existing training losses, these diagnostics in `progress.csv` describe
+the first update of each epoch. The two loss columns are unweighted means.
+
+| Metric | Meaning |
+| --- | --- |
+| `real_consistency_loss`, `virtual_consistency_loss` | MSE of the real and virtual subsets |
+| `virtual_consistency_ratio` | Actual virtual share in the consistency objective |
+| `num_virtual_tasks`, `num_virtual_transitions_added` | Retained task count and replay insertions in this update |
+| `hermite_edge_distance` | Mean decoder feedback distance between sampled endpoints |
+| `hermite_fallback_ratio` | Fraction rejected by the branch, ambiguity or numerical checks |
+| `hermite_correction_ratio` | Mean distance from the straight interpolation divided by latent edge length |
+| `hermite_effective_ratio` | Fraction with relative correction above 1e-6 |
+
+Hermite statistics use only retained samples. Skip rows with zero virtual tasks
+when averaging them. A two-task edge can have zero correction and zero fallback.
+
 ### Optional late-training schedules
 
-The [tuned Hermite presets](configs/hermite_tuned) keep the original global
+The [tuned Hermite presets](configs/41_hermite_tuned) keep the original global
 state sampling and virtual replay schedule. The original presets still use
 constant learning rates and TD3+BC coefficients.
 
@@ -173,9 +222,9 @@ constant learning rates and TD3+BC coefficients.
 Run one preset from the project root with the same pretrained weights as the baseline.
 
 ```bash
-python train_gentle.py configs/hermite_tuned/hopper-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
-python train_gentle.py configs/hermite_tuned/walker-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
-python train_gentle.py configs/hermite_tuned/cheetah-vel-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+python train_gentle.py configs/41_hermite_tuned/hopper-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+python train_gentle.py configs/41_hermite_tuned/walker-rand-params-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
+python train_gentle.py configs/41_hermite_tuned/cheetah-vel-hermite.json --seed_list 0 --gpu 0 --exp_name 41_hermite_tuned
 ```
 
 For a schedule-only comparison on Hopper or Walker, append

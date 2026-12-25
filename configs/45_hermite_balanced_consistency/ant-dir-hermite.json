@@ -1,0 +1,23 @@
+{
+    "exp_name": "45_hermite_balanced_consistency",
+    "env_name": "ant-dir",
+    "n_train_tasks": 10,
+    "n_eval_tasks": 10,
+    "env_params": {
+        "n_tasks": 20
+    },
+    "algo_params": {
+        "data_dir": "/root/tievnas2/YinCH/GENTLE-consistant/data/ant-dir",
+        "n_vt": 20,
+        "virtual_task_generation_mode": "hermite",
+        "M": 2,
+        "virtual_interpolation_lambda_max": 0.2,
+        "virtual_transition_loss_weight": 1.0,
+        "virtual_transition_weight_decay_start_itr": 150,
+        "virtual_transition_weight_decay_end_itr": 300,
+        "virtual_hermite_probes_per_task": 8,
+        "virtual_hermite_strength": 1.0,
+        "consistency_loss_mode": "balanced",
+        "virtual_consistency_ratio": 0.5
+    }
+}

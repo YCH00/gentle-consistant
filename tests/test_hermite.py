@@ -81,3 +81,35 @@ class HermiteTest(unittest.TestCase):
                            ('virtual_interpolation_max_distance', -1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 hermite_options({key: value})
+
+    def test_diagnostics_distinguish_linear_and_fallback(self):
+        i = torch.tensor([1])
+        t = torch.tensor([[.5]])
+        stats = {}
+        interpolate_edges(self.z, self.dist, self.graph, i, i + 1, t, diagnostics=stats)
+        self.assertEqual(stats['hermite_correction_ratio'].item(), .0625)
+        self.assertEqual(stats['hermite_effective_ratio'].item(), 1)
+        self.assertEqual(stats['hermite_edge_distance'].item(), 1)
+        for n in (2, 4):
+            dist = torch.full((n, n), 2.)
+            dist[0, :] = dist[:, 0] = 1.
+            graph = relative_neighborhood_graph(dist.fill_diagonal_(0.))
+            interpolate_edges(self.z[:n], dist, graph, i - 1, i, t, diagnostics=stats)
+            self.assertEqual(stats['hermite_fallback_ratio'].item(), float(n == 4))
+            self.assertEqual(stats['hermite_effective_ratio'].item(), 0)
+
+    def test_diagnostics_measure_retained_tasks_and_do_not_resample(self):
+        stats = {}
+        context = torch.zeros(4, 2, 3)
+        decoder = lambda obs, action, codes: codes[..., :1]
+        def sample(radius, diagnostics):
+            torch.manual_seed(11)
+            return sample_hermite_embeddings(self.z, context, decoder, 1, 1, 32,
+                                             .5, radius, 2, 1., diagnostics)
+        tasks = sample(.1, stats)
+        self.assertTrue(torch.equal(tasks, sample(.1, None)))
+        self.assertTrue(0 < len(tasks) < 32)
+        self.assertAlmostEqual(stats['hermite_edge_distance'], 1e6, delta=1)
+        self.assertIsNone(sample(0., stats))
+        self.assertEqual(len(stats), 4)
+        self.assertTrue(all(v == 0 for v in stats.values()))

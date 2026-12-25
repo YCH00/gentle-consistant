@@ -146,6 +146,17 @@ class GENTLE(OfflineMetaRLAlgorithm):
                 "got {}".format(self.virtual_gaussian_noise_std)
             )
         self.consistency_loss_weight        = kwargs.get('consistency_loss_weight', 1.0)
+        self.consistency_loss_mode = kwargs.get('consistency_loss_mode', 'joint')
+        self.virtual_consistency_ratio = kwargs.get('virtual_consistency_ratio', 0.5)
+        self.virtual_replay_task_limit = kwargs.get('virtual_replay_task_limit')
+        if self.consistency_loss_mode not in ('joint', 'balanced'):
+            raise ValueError('consistency_loss_mode must be joint or balanced')
+        if (type(self.virtual_consistency_ratio) not in (float, int)
+                or not 0 <= self.virtual_consistency_ratio <= 1):
+            raise ValueError('virtual_consistency_ratio must be in [0, 1]')
+        if self.virtual_replay_task_limit is not None and (
+                type(self.virtual_replay_task_limit) is not int or self.virtual_replay_task_limit < 1):
+            raise ValueError('virtual_replay_task_limit must be a positive integer or None')
         self.virtual_transition_buffer_size = int(kwargs.get('virtual_transition_buffer_size', 50000))
         self.virtual_transition_batch_size  = int(kwargs.get('virtual_transition_batch_size', 512))
         self.virtual_transition_loss_weight = float(kwargs.get('virtual_transition_loss_weight', 1.0))
@@ -287,6 +298,10 @@ class GENTLE(OfflineMetaRLAlgorithm):
         if self.virtual_transition_buffer is None or virtual_z_hat is None or not len(virtual_z_hat):
             return 0
 
+        # Hermite samples are already in random order. Keep the baseline write
+        # volume when increasing the number of tasks used for consistency.
+        virtual_z_hat = virtual_z_hat[:self.virtual_replay_task_limit]
+
         # Keep each offline action paired with its own state and terminal flag.
         indices = np.random.choice(self.train_tasks, size=len(virtual_z_hat), replace=True)
         obs, actions, _, next_obs, terms = self.sample_transition_batch(indices, batch_size)
@@ -338,24 +353,24 @@ class GENTLE(OfflineMetaRLAlgorithm):
         return torch.cat([obs, actions, y], dim=-1)
 
     @torch.no_grad()
-    def _sample_virtual_task_embeddings(self, batch_size):
+    def _sample_virtual_task_embeddings(self, batch_size, diagnostics=None):
         if self.virtual_task_generation_mode == 'global':
             return self._sample_global_virtual_task_embeddings(batch_size)
         if self.virtual_task_generation_mode == 'gaussian':
             return self._sample_gaussian_virtual_task_embeddings(batch_size)
         if self.virtual_task_generation_mode == 'hermite':
-            return self._sample_hermite_virtual_task_embeddings(batch_size)
+            return self._sample_hermite_virtual_task_embeddings(batch_size, diagnostics)
         return self._sample_local_virtual_task_embeddings(batch_size)
 
     @torch.no_grad()
-    def _sample_hermite_virtual_task_embeddings(self, batch_size):
+    def _sample_hermite_virtual_task_embeddings(self, batch_size, diagnostics=None):
         if self.n_vt <= 0 or len(self.train_tasks) < 2:
             return None
         context = self.sample_context(self.train_tasks, b_size=batch_size)
         z = self._get_context_embedding(context, sample=False)
         return sample_hermite_embeddings(
             z, context, self.context_decoder, self.obs_dim, self.action_dim,
-            self.n_vt, **self.hermite_options)
+            self.n_vt, diagnostics=diagnostics, **self.hermite_options)
 
     @torch.no_grad()
     def _sample_global_virtual_task_embeddings(self, batch_size):
@@ -473,7 +488,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
         virtual_zs = np.concatenate(virtual_zs, axis=0)
         return virtual_zs[np.newaxis, ...]
 
-    def _compute_consistency_loss(self, indices, virtual_task_z, batch_size):
+    def _compute_consistency_loss(self, indices, virtual_task_z, batch_size, diagnostics=None):
         # Real tasks come first. Only the virtual suffix of z_hat enters replay.
         target_z = self.agent.z_means.detach()
         anchors = np.asarray(indices)
@@ -483,7 +498,28 @@ class GENTLE(OfflineMetaRLAlgorithm):
             anchors = np.concatenate([anchors, virtual_anchors])
         context = self._build_consistency_context(target_z, batch_size, anchors)
         z_hat = self._get_context_embedding(context, sample=False)
-        return F.mse_loss(z_hat, target_z), z_hat[len(indices):].detach()
+        n_real = len(indices)
+        n_virtual = len(z_hat) - n_real
+        replay_z = z_hat[n_real:].detach()
+        if self.consistency_loss_mode == 'joint' and diagnostics is None:
+            return F.mse_loss(z_hat, target_z), replay_z
+
+        real = F.mse_loss(z_hat[:n_real], target_z[:n_real])
+        virtual = (F.mse_loss(z_hat[n_real:], target_z[n_real:])
+                   if n_virtual else real.new_zeros(()))
+        if self.consistency_loss_mode == 'joint':
+            # Preserve the original reduction and gradients exactly.
+            loss = F.mse_loss(z_hat, target_z)
+            ratio = n_virtual / len(z_hat)
+        else:
+            ratio = self.virtual_consistency_ratio if n_virtual else 0.0
+            loss = (1 - ratio) * real + ratio * virtual
+        if diagnostics is not None:
+            diagnostics.update(real_consistency_loss=real.item(),
+                               virtual_consistency_loss=virtual.item(),
+                               virtual_consistency_ratio=ratio,
+                               num_virtual_tasks=n_virtual)
+        return loss, replay_z
 
     def get_relabel_output(self, obs, actions, task_indices):
         with torch.no_grad():
@@ -630,8 +666,11 @@ class GENTLE(OfflineMetaRLAlgorithm):
         pred_r_next_s = self.context_decoder(context[...,:obs_dim], context[...,obs_dim:obs_dim+action_dim], context_task_z)
         recon_loss = torch.mean((r_next_s - pred_r_next_s)**2)
         virtual_weight = self._get_virtual_transition_loss_weight()
-        virtual_task_z = self._sample_virtual_task_embeddings(c_b)
-        consistency_loss, virtual_z_hat = self._compute_consistency_loss(indices, virtual_task_z, c_b)
+        # Follow the existing progress.csv convention: first update of each epoch.
+        diagnostics = {} if self.eval_statistics is None else None
+        virtual_task_z = self._sample_virtual_task_embeddings(c_b, diagnostics)
+        consistency_loss, virtual_z_hat = self._compute_consistency_loss(
+            indices, virtual_task_z, c_b, diagnostics)
         num_virtual_transitions_added = 0
         if virtual_weight > 0:
             num_virtual_transitions_added = self.add_virtual_transitions_to_buffer(virtual_z_hat, c_b)
@@ -767,6 +806,8 @@ class GENTLE(OfflineMetaRLAlgorithm):
             self.eval_statistics['task idx'] = indices[0]
             self.eval_statistics['Recon Loss'] = ptu.get_numpy(recon_loss)
             self.eval_statistics['Consistency Loss'] = ptu.get_numpy(consistency_loss)
+            self.eval_statistics.update(diagnostics)
+            self.eval_statistics['num_virtual_transitions_added'] = num_virtual_transitions_added
             self.eval_statistics['Policy Loss'] = np.mean(ptu.get_numpy(
                 policy_loss
             ))

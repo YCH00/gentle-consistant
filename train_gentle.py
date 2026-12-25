@@ -234,6 +234,7 @@ def deep_update_dict(fr, to):
 @click.option('--path_to_weights', default=None)
 @click.option('--M', 'virtual_neighbor_candidates', type=int, default=None)
 @click.option('--virtual_interpolation_lambda_max', type=float, default=None)
+@click.option('--virtual_hermite_strength', type=float, default=None)
 @click.option('--virtual_transition_loss_weight', type=float, default=None)
 @click.option('--virtual_transition_weight_decay_start_itr', type=int, default=None)
 @click.option('--virtual_transition_weight_decay_end_itr', type=int, default=None)
@@ -249,6 +250,7 @@ def main(
     path_to_weights,
     virtual_neighbor_candidates,
     virtual_interpolation_lambda_max,
+    virtual_hermite_strength,
     virtual_transition_loss_weight,
     virtual_transition_weight_decay_start_itr,
     virtual_transition_weight_decay_end_itr,
@@ -264,7 +266,8 @@ def main(
     variant['util_params']['debug'] = debug
     variant['algo_type'] = algo_type
     variant['output_prefix'] = output_prefix
-    variant['exp_name'] = exp_name
+    if exp_name is not None:
+        variant['exp_name'] = exp_name
     variant['util_params']['base_log_dir'] = './logs'
     if path_to_weights is not None:
         variant['path_to_weights'] = path_to_weights
@@ -272,6 +275,8 @@ def main(
         variant['algo_params']['M'] = virtual_neighbor_candidates
     if virtual_interpolation_lambda_max is not None:
         variant['algo_params']['virtual_interpolation_lambda_max'] = virtual_interpolation_lambda_max
+    if virtual_hermite_strength is not None:
+        variant['algo_params']['virtual_hermite_strength'] = virtual_hermite_strength
     if virtual_transition_loss_weight is not None:
         variant['algo_params']['virtual_transition_loss_weight'] = virtual_transition_loss_weight
     if virtual_transition_weight_decay_start_itr is not None:
