@@ -94,6 +94,78 @@ class TrainingTest(unittest.TestCase):
                                            + share * stats['virtual_consistency_loss'], places=6)
                     self.assertTrue(np.isfinite(stats['hermite_edge_distance']))
 
+    def test_mixed_behavior_preserves_task_and_replay_rng(self):
+        ptu.set_gpu_mode(False)
+        args = dict(data_dir='synthetic', consistency_zero_condition_ratio=.25)
+        for bad in [True, -1., 1.1, float('nan')]:
+            with self.assertRaisesRegex(ValueError, 'consistency_zero_condition_ratio'):
+                make_algorithm(dict(n_train_tasks=2, algo_params=dict(
+                    args, consistency_zero_condition_ratio=bad)))
+        torch.manual_seed(13)
+        algo = make_algorithm(dict(n_train_tasks=2, algo_params=args))
+        z = torch.full((64, algo.latent_dim), .42)
+        seen, decoded = [], []
+        algo.agent.policy.register_forward_hook(
+            lambda _, inputs, out: seen.append(inputs[2][:, 2:].reshape(64, 4, -1)))
+        algo.context_decoder.register_forward_hook(
+            lambda _, inputs, out: decoded.append(inputs[2]))
+        for prob in (0., .25, 1.):
+            algo.consistency_zero_condition_ratio = prob
+            state = torch.get_rng_state()
+            stats = {}
+            ctx = algo._build_consistency_context(z, 4, [0] * 64, stats)
+            self.assertTrue(torch.equal(state, torch.get_rng_state()))
+            self.assertFalse(ctx.requires_grad)
+            expected = z[:, None, :].expand(-1, 4, -1)
+            torch.testing.assert_close(decoded[-1], expected)
+            mask = seen[-1][:, 0, 0] == 0
+            torch.testing.assert_close(seen[-1], expected.masked_fill(mask[:, None, None], 0.))
+            if prob == .25:
+                self.assertTrue(mask.any() and not mask.all())
+            else:
+                self.assertEqual(mask.float().mean().item(), prob)
+            if prob:
+                self.assertEqual(stats['consistency_zero_condition_fraction'], mask.float().mean().item())
+                self.assertTrue(np.isfinite(stats['consistency_action_mse']))
+            else:
+                self.assertFalse(stats)
+
+    def test_new_hermite_presets(self):
+        ptu.set_gpu_mode(False)
+        root = Path(__file__).resolve().parents[1] / 'configs'
+        groups = {
+            '47_hermite_mixed_behavior': (['ant-dir', 'cheetah-vel', 'point-robot'],
+                                          dict(consistency_zero_condition_ratio=.25)),
+            '48_hermite_constrained': (['ant-dir', 'cheetah-vel'],
+                                       dict(virtual_hermite_constrain=True)),
+        }
+        for group, (envs, changes) in groups.items():
+            for env in envs:
+                with self.subTest(group=group, env=env):
+                    name = env + '-hermite.json'
+                    config = json.loads((root / group / name).read_text())
+                    base = json.loads((root / '40_hermite' / name).read_text())
+                    base['exp_name'] = group
+                    base['algo_params'].update(changes)
+                    self.assertEqual(config, base)
+                    torch.manual_seed(23)
+                    np.random.seed(23)
+                    algo = make_algorithm(config)
+                    algo.itr = 0
+                    indices = list(algo.train_tasks)
+                    algo._take_step(indices, algo.sample_context(indices, b_size=4))
+                    stats = algo.eval_statistics
+                    self.assertEqual(stats['num_virtual_tasks'], algo.n_vt)
+                    self.assertEqual(stats['num_virtual_transitions_added'], 4 * algo.n_vt)
+                    self.assertTrue(np.isfinite(stats['Consistency Loss']))
+                    if group.startswith('47'):
+                        self.assertIn('consistency_zero_condition_fraction', stats)
+                        self.assertNotIn('hermite_mean_alpha', stats)
+                    else:
+                        self.assertEqual(stats['hermite_out_of_bounds_ratio'], 0.)
+                        self.assertNotIn('consistency_zero_condition_fraction', stats)
+                        self.assertTrue((np.abs(algo.get_virtual_task_embeddings_for_vis(2)) <= 1).all())
+
     def test_consistency_reductions_and_gradients(self):
         ptu.set_gpu_mode(False)
         algo = make_algorithm(dict(n_train_tasks=2, algo_params=dict(data_dir='synthetic')))

@@ -6,12 +6,17 @@ import torch
 
 HERMITE_METRICS = ('hermite_fallback_ratio', 'hermite_correction_ratio',
                    'hermite_effective_ratio', 'hermite_edge_distance')
+CONSTRAINT_METRICS = ('hermite_raw_out_of_bounds_ratio', 'hermite_out_of_bounds_ratio',
+                      'hermite_mean_alpha')
 
 
 def hermite_options(params):
     """Shared settings for training and offline checkpoint export."""
     probes = params.get('virtual_hermite_probes_per_task', 8)
     strength = float(params.get('virtual_hermite_strength', 1.0))
+    constrain = params.get('virtual_hermite_constrain', False)
+    if type(constrain) is not bool:
+        raise ValueError('virtual_hermite_constrain must be a boolean')
     limit = float(params.get('virtual_interpolation_lambda_max', 0.2))
     radius = params.get('virtual_interpolation_max_distance')
     if type(probes) is not int or probes < 1:
@@ -22,7 +27,8 @@ def hermite_options(params):
         raise ValueError('Hermite virtual_interpolation_lambda_max must be in [0, 1]')
     if radius is not None and not (math.isfinite(radius) and radius >= 0):
         raise ValueError('virtual_interpolation_max_distance must be finite and non-negative')
-    return dict(probes_per_task=probes, strength=strength, lambda_max=limit, max_distance=radius)
+    return dict(probes_per_task=probes, strength=strength, lambda_max=limit,
+                max_distance=radius, constrain=constrain)
 
 
 def feedback_distances(context, z, decoder, obs_dim, action_dim, probes_per_task):
@@ -51,7 +57,23 @@ def relative_neighborhood_graph(dist):
     return edges.fill_diagonal_(False)
 
 
-def interpolate_edges(z, dist, graph, start, end, t, strength=1.0, diagnostics=None):
+def constrain_correction(linear, candidate):
+    """Largest per-sample alpha in [0, 1] keeping linear + alpha * delta in the tanh box."""
+    # Linear interpolation of tanh codes is feasible up to floating point roundoff.
+    base = linear.clamp(-1, 1)
+    delta = candidate - base
+    room = 1 - base * delta.sign()
+    # Only violating coordinates can restrict alpha. Zero corrections never divide by zero.
+    outside = candidate.abs() > 1
+    limits = room / torch.where(outside, delta.abs(), torch.ones_like(delta))
+    alpha = torch.where(outside, limits, torch.ones_like(limits)).min(dim=-1, keepdim=True).values
+    # Preserve unmodified samples exactly. The final clamp handles rounding at the boundary.
+    result = torch.where(alpha < 1, base + alpha * delta, candidate).clamp(-1, 1)
+    return result, alpha.squeeze(-1)
+
+
+def interpolate_edges(z, dist, graph, start, end, t, strength=1.0, diagnostics=None,
+                      constrain=False):
     """Interpolate directed edges. t is [batch, 1] in the local unit interval."""
     chord = z[end] - z[start]
     linear = z[start] + t * chord
@@ -84,6 +106,13 @@ def interpolate_edges(z, dist, graph, start, end, t, strength=1.0, diagnostics=N
     bounded = max_deviation <= 4 * chord.norm(dim=1)
     valid = unambiguous & bounded & torch.isfinite(curved).all(dim=1)
     result = torch.where(valid[:, None], curved, linear)
+    if constrain:
+        raw = result
+        result, alpha = constrain_correction(linear, raw)
+        if diagnostics is not None:
+            diagnostics['hermite_raw_out_of_bounds_ratio'] = (raw.abs() > 1).any(dim=1).float()
+            diagnostics['hermite_out_of_bounds_ratio'] = (result.abs() > 1).any(dim=1).float()
+            diagnostics['hermite_mean_alpha'] = alpha
     if diagnostics is not None:
         # A valid two-node edge has zero curvature without triggering a safety fallback.
         shift = (result - linear).norm(dim=1)
@@ -98,9 +127,10 @@ def interpolate_edges(z, dist, graph, start, end, t, strength=1.0, diagnostics=N
 @torch.no_grad()
 def sample_hermite_embeddings(z, context, decoder, obs_dim, action_dim, n_vt,
                               lambda_max, max_distance, probes_per_task, strength,
-                              diagnostics=None):
+                              diagnostics=None, constrain=False):
     if diagnostics is not None:
-        diagnostics.update(dict.fromkeys(HERMITE_METRICS, 0.0))
+        metrics = HERMITE_METRICS + CONSTRAINT_METRICS if constrain else HERMITE_METRICS
+        diagnostics.update(dict.fromkeys(metrics, 0.0))
     if n_vt <= 0 or len(z) < 2:
         return None
     dist = feedback_distances(context, z, decoder, obs_dim, action_dim, probes_per_task)
@@ -114,7 +144,8 @@ def sample_hermite_embeddings(z, context, decoder, obs_dim, action_dim, n_vt,
     start, end = edges[choice].unbind(1)
     t = torch.rand(count, 1, device=z.device, dtype=z.dtype) * lambda_max
     per_edge = {} if diagnostics is not None else None
-    candidates = interpolate_edges(z, dist, graph, start, end, t, strength, per_edge)
+    candidates = interpolate_edges(z, dist, graph, start, end, t, strength, per_edge,
+                                   constrain=constrain)
     keep = slice(None)
     if max_distance is not None:
         nearest = torch.cdist(candidates, z, compute_mode='donot_use_mm_for_euclid_dist').min(dim=1).values
@@ -122,6 +153,6 @@ def sample_hermite_embeddings(z, context, decoder, obs_dim, action_dim, n_vt,
         candidates = candidates[keep]
     if diagnostics is not None and len(candidates):
         # Only measure tasks actually used for consistency, after radius filtering.
-        means = torch.stack([per_edge[k][keep].mean() for k in HERMITE_METRICS])
-        diagnostics.update(zip(HERMITE_METRICS, means.tolist()))
+        means = torch.stack([per_edge[k][keep].mean() for k in metrics])
+        diagnostics.update(zip(metrics, means.tolist()))
     return candidates if len(candidates) else None

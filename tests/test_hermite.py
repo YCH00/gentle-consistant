@@ -3,7 +3,7 @@ import unittest
 import torch
 
 from rlkit.torch.algo.hermite import (
-    feedback_distances, hermite_options, interpolate_edges,
+    constrain_correction, feedback_distances, hermite_options, interpolate_edges,
     relative_neighborhood_graph, sample_hermite_embeddings,
 )
 
@@ -76,11 +76,53 @@ class HermiteTest(unittest.TestCase):
 
     def test_bad_options(self):
         for key, value in [('virtual_hermite_probes_per_task', 0),
+                           ('virtual_hermite_constrain', 'false'),
                            ('virtual_hermite_strength', 1.1),
                            ('virtual_interpolation_lambda_max', -1),
                            ('virtual_interpolation_max_distance', -1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 hermite_options({key: value})
+
+    def test_constraint_scales_the_whole_vector(self):
+        line = torch.tensor([[.75, -.5, .25], [1., 0., 0.], [-1., .5, 0.],
+                             [0., 0., 0.], [.5, -.5, .25]])
+        raw = torch.tensor([[1.25, -2.5, .25], [1.1, .7, 0.], [-.5, .6, 0.],
+                            [-2., 2., 1.], [.5, -.5, .25]])
+        result, alpha = constrain_correction(line, raw)
+        torch.testing.assert_close(alpha, torch.tensor([.25, 0., 1., .5, 1.]))
+        torch.testing.assert_close(result, line + alpha[:, None] * (raw - line))
+        self.assertTrue(torch.equal(result[2], raw[2]))
+        self.assertTrue((result.abs() <= 1).all())
+
+    def test_constrained_sampler_and_metrics(self):
+        z = self.z.clone()
+        z[:, 0] = (z[:, 0] - 1.5) / 2
+        z[:, 1] *= .97
+        context = torch.zeros(4, 2, 3)
+        context[..., 2] = z[:, :1]
+        def sample(enabled, radius=None):
+            params = hermite_options(dict(virtual_hermite_constrain=enabled,
+                                          virtual_interpolation_lambda_max=1.,
+                                          virtual_interpolation_max_distance=radius))
+            torch.manual_seed(23)
+            stats = {}
+            result = sample_hermite_embeddings(
+                z, context, lambda s, a, code: code[..., :1], 1, 1, 128,
+                diagnostics=stats, **params)
+            return result, stats
+        raw, _ = sample(False)
+        bounded, stats = sample(True)
+        outside = (raw.abs() > 1).any(dim=1)
+        self.assertTrue(outside.any())
+        self.assertTrue(torch.equal(raw[~outside], bounded[~outside]))
+        self.assertTrue((bounded.abs() <= 1).all())
+        self.assertEqual(stats['hermite_raw_out_of_bounds_ratio'], outside.float().mean().item())
+        self.assertEqual(stats['hermite_out_of_bounds_ratio'], 0.)
+        self.assertTrue(0 < stats['hermite_mean_alpha'] < 1)
+        empty, zeros = sample(True, 0.)
+        self.assertIsNone(empty)
+        self.assertEqual(stats.keys(), zeros.keys())
+        self.assertTrue(all(v == 0 for v in zeros.values()))
 
     def test_diagnostics_distinguish_linear_and_fallback(self):
         i = torch.tensor([1])

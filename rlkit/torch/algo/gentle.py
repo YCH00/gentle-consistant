@@ -146,6 +146,11 @@ class GENTLE(OfflineMetaRLAlgorithm):
                 "got {}".format(self.virtual_gaussian_noise_std)
             )
         self.consistency_loss_weight        = kwargs.get('consistency_loss_weight', 1.0)
+        self.consistency_zero_condition_ratio = kwargs.get('consistency_zero_condition_ratio', 0.0)
+        if (type(self.consistency_zero_condition_ratio) not in (int, float)
+                or not 0 <= self.consistency_zero_condition_ratio <= 1):
+            raise ValueError('consistency_zero_condition_ratio must be in [0, 1]')
+        self._condition_rng = None
         self.consistency_loss_mode = kwargs.get('consistency_loss_mode', 'joint')
         self.virtual_consistency_ratio = kwargs.get('virtual_consistency_ratio', 0.5)
         self.virtual_replay_task_limit = kwargs.get('virtual_replay_task_limit')
@@ -342,13 +347,26 @@ class GENTLE(OfflineMetaRLAlgorithm):
         return torch.mean(params, dim=1)
 
     @torch.no_grad()
-    def _build_consistency_context(self, task_z, batch_size, anchor_task_indices):
-        obs = self.sample_transition_batch(anchor_task_indices, batch_size)[0]
+    def _build_consistency_context(self, task_z, batch_size, anchor_task_indices, diagnostics=None):
+        obs, offline_actions = self.sample_transition_batch(anchor_task_indices, batch_size)[:2]
         z = task_z.unsqueeze(1).expand(-1, batch_size, -1)
-        policy_inputs = torch.cat([obs, z], dim=-1).flatten(0, 1)
+        behavior_z = z
+        if self.consistency_zero_condition_ratio:
+            # Draw once per context, independently of the replay and interpolation RNGs.
+            if self._condition_rng is None or self._condition_rng.device != task_z.device:
+                self._condition_rng = torch.Generator(device=task_z.device)
+                self._condition_rng.manual_seed(torch.initial_seed() ^ 0x47)
+            u = torch.rand(len(task_z), device=task_z.device, generator=self._condition_rng)
+            zero = u < self.consistency_zero_condition_ratio
+            behavior_z = z.masked_fill(zero[:, None, None], 0.)
+        policy_inputs = torch.cat([obs, behavior_z], dim=-1).flatten(0, 1)
         actions = self.agent.policy(
             len(task_z), batch_size, policy_inputs, deterministic=True
         )[0].reshape(len(task_z), batch_size, self.action_dim)
+        if diagnostics is not None and self.consistency_zero_condition_ratio:
+            diagnostics['consistency_zero_condition_fraction'] = zero.float().mean().item()
+            diagnostics['consistency_action_mse'] = F.mse_loss(actions, offline_actions).item()
+        # The behavior may change, but the task and reconstruction target stay fixed.
         y = self.context_decoder(obs, actions, z)
         return torch.cat([obs, actions, y], dim=-1)
 
@@ -496,7 +514,7 @@ class GENTLE(OfflineMetaRLAlgorithm):
             target_z = torch.cat([target_z, virtual_task_z.detach()], dim=0)
             virtual_anchors = np.random.choice(self.train_tasks, size=len(virtual_task_z))
             anchors = np.concatenate([anchors, virtual_anchors])
-        context = self._build_consistency_context(target_z, batch_size, anchors)
+        context = self._build_consistency_context(target_z, batch_size, anchors, diagnostics)
         z_hat = self._get_context_embedding(context, sample=False)
         n_real = len(indices)
         n_virtual = len(z_hat) - n_real
