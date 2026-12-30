@@ -1,0 +1,11 @@
+[
+    {"config": "45_hermite_balanced_consistency/cheetah-vel-hermite.json", "seeds": [2, 3]},
+    {"config": "46b_hermite_bc/cheetah-vel-hermite.json", "seeds": [2, 3]},
+    {"config": "49a_bc_10/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "50b_ant_half_curve/ant-dir-hermite.json", "seeds": [0, 1]},
+    {"config": "45_hermite_balanced_consistency/walker-rand-params-hermite.json", "seeds": [2, 3]},
+    {"config": "49c_bc_lr/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "50a_bc_linear/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "49b_bc_05/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "43_hermite_replay_tuned/hopper-rand-params-hermite.json", "seeds": [2, 3]}
+]
