@@ -1,0 +1,10 @@
+[
+    {"config": "49b_bc_05/cheetah-vel-hermite.json", "seeds": [2, 3]},
+    {"config": "51_bc_05_linear/cheetah-vel-hermite.json", "seeds": [0, 1, 2, 3]},
+    {"config": "52a_bc_025/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "52b_bc_010/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "52c_bc_fixed_05/cheetah-vel-hermite.json", "seeds": [0, 1]},
+    {"config": "53a_hopper_bc_15/hopper-rand-params-hermite.json", "seeds": [0, 2]},
+    {"config": "53b_hopper_bc_05/hopper-rand-params-hermite.json", "seeds": [0, 2]},
+    {"config": "53c_ant_linear/ant-dir-hermite.json", "seeds": [0, 1]}
+]

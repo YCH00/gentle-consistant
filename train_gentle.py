@@ -202,7 +202,8 @@ def experiment(variant, seed=None):
         exp_id = 'debug'
     experiment_log_dir = setup_logger(
         variant['env_name'],
-        variant=variant,
+        # Each worker logs only its actual CLI seed, including multi-seed launches.
+        variant=dict(variant, seed_list=[seed]) if seed is not None else variant,
         exp_id=exp_id,
         base_log_dir=variant['util_params']['base_log_dir'],
         seed=seed,

@@ -21,8 +21,8 @@ def report(*parts):
     print(time.strftime("%m-%d %H:%M:%S"), *parts, flush=True)
 
 
-def jobs():
-    for entry in json.loads(PLAN.read_text(encoding="utf-8")):
+def jobs(plan=PLAN):
+    for entry in json.loads(plan.read_text(encoding="utf-8")):
         path = CONFIGS / entry["config"]
         cfg = json.loads(path.read_text(encoding="utf-8"))
         env, group = cfg["env_name"], cfg["exp_name"]
@@ -30,7 +30,7 @@ def jobs():
             raise ValueError("Config name mismatch: " + str(path))
         for seed in entry["seeds"]:
             if type(seed) is not int or seed < 0:
-                raise ValueError("Invalid seed in " + str(PLAN))
+                raise ValueError("Invalid seed in " + str(plan))
             log = ROOT / "logs" / env / "gentle" / ("seed%d" % seed) / group
             yield path, cfg, seed, log
 
@@ -125,7 +125,7 @@ def worker(queue, gpu):
         failures.append(log)
 
 
-def main():
+def main(plan=PLAN):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpus", nargs="+", type=int, default=list(range(6)),
                         help="GPU indices within the current CUDA visibility mask")
@@ -143,7 +143,7 @@ def main():
         cards = [int(visible[i]) for i in cards]
         if len(set(cards)) != len(cards):
             parser.error("CUDA_VISIBLE_DEVICES contains duplicate GPUs")
-    tasks = list(jobs())
+    tasks = list(jobs(plan))
     if len({log for _, _, _, log in tasks}) != len(tasks):
         parser.error("Duplicate run directory")
     report("Jobs", len(tasks), "GPU IDs", cards)
